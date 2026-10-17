@@ -21,6 +21,7 @@ from typing import Any, Literal, Mapping, Optional, Sequence
 import yaml
 
 from la.config import ModelCfg, PatchesCfg, build_dataclass, expand_env  # noqa: F401 (PatchesCfg re-export)
+from la.train.distill import DistillCfg, validate_distill  # C2 (train.distill, default off)
 from la.train.order import ORDER_POLICIES
 
 TRAIN_METRICS_SCHEMA = "la.train_metrics/1"
@@ -122,6 +123,7 @@ class TrainCfg:
     early_stopping: EarlyStopCfg = field(default_factory=EarlyStopCfg)
     checkpoint: CheckpointCfg = field(default_factory=CheckpointCfg)
     resume: bool = True
+    distill: DistillCfg = field(default_factory=DistillCfg)   # C2; default = plain GT training
 
 
 @dataclass
@@ -228,6 +230,7 @@ def _validate(cfg: TrainConfig) -> None:
         raise ValueError("train.optim.betas must be in [0, 1)")
     if not t.max_grad_norm > 0 or t.mtp_loss_weight < 0:
         raise ValueError("train.max_grad_norm > 0 and train.mtp_loss_weight >= 0")
+    validate_distill(t.distill)
 
 
 def _plain(obj: Any) -> Any:
@@ -594,6 +597,15 @@ class _Model:
 
     def loss(self, item: Any) -> Any:
         from la.train.forward import train_step_forward
+        dc = self.cfg.train.distill
+        if dc.kl_weight > 0:                 # C2 ablation: + KL(p_NTP || p_MTP) in the same forward
+            from la.train.distill import distill_step_forward
+            with self.autocast():
+                return distill_step_forward(self.handle, self.peft_lm, self.batch(item),
+                                            ce_chunk=self.cfg.train.ce_chunk,
+                                            mtp_weight=self.cfg.train.mtp_loss_weight,
+                                            kl_weight=dc.kl_weight, kl_tau=dc.kl_tau,
+                                            kl_kinds=dc.kl_kinds, kl_chunk=dc.kl_chunk)
         with self.autocast():
             return train_step_forward(self.handle, self.peft_lm, self.batch(item),
                                       ce_chunk=self.cfg.train.ce_chunk,
@@ -628,6 +640,7 @@ def _mean_loss(outs: Sequence[Any]) -> dict:
             "mtp": m([o.mtp for o in outs]),
             "mtp_by_offset": [m([o.mtp_by_offset[j] for o in outs]) for j in range(6)],
             "mtp_by_kind": {k: m([o.mtp_by_kind.get(k, math.nan) for o in outs]) for k in kinds},
+            "kl": m([getattr(o, "kl", None) for o in outs]),     # C2 ablation; None otherwise
             "n": len(outs)}
 
 
@@ -804,6 +817,8 @@ def _train_seed(cfg: TrainConfig, run_dir: str, seed: int, data: _Data) -> dict:
     torch.manual_seed(seed)
     mdl = _Model(cfg, seed)
     builder = _builder(cfg, mdl.handle)
+    from la.train.distill import wrap_builder
+    train_builder = wrap_builder(t.distill, builder, log=_log)   # C2 pseudo targets; held-out stays GT
     params = [p for _, p in trainable_parameters(mdl.peft_lm)]
     _log(f"seed {seed}: {sum(p.numel() for p in params) / 1e6:.1f}M trainable params")
     opt = torch.optim.AdamW(params, lr=t.optim.lr, betas=tuple(t.optim.betas), eps=t.optim.eps,
@@ -848,7 +863,7 @@ def _train_seed(cfg: TrainConfig, run_dir: str, seed: int, data: _Data) -> dict:
             outs, seq_lens, oom_key = [], [], None
             for key in group:
                 try:
-                    item = builder.build(data.samples[key], t.box_order, sample_rng(seed, epoch, *key))
+                    item = train_builder.build(data.samples[key], t.box_order, sample_rng(seed, epoch, *key))
                     if item is None:
                         n_dropped += 1
                         continue
@@ -897,7 +912,7 @@ def _train_seed(cfg: TrainConfig, run_dir: str, seed: int, data: _Data) -> dict:
                 "epoch": epoch, "step": g0 // t.grad_accum, "opt_step": opt_step, "loss": ml["loss"],
                 "ntp": ml["ntp"], "mtp": ml["mtp"], "mtp_by_offset": ml["mtp_by_offset"], "lr": lr,
                 "grad_norm": gnorm, "scale": scale_before, "skipped": bool(skipped),
-                "n_samples": len(outs), "seq_len": max(seq_lens), "t_step_s": round(time.time() - t_step, 3),
+                "kl": ml["kl"], "n_samples": len(outs), "seq_len": max(seq_lens), "t_step_s": round(time.time() - t_step, 3),
                 "peak_mb": (torch.cuda.max_memory_allocated() / 2**20) if torch.cuda.is_available() else None})
         rec: dict[str, Any] = {"epoch": epoch, "train_loss": statistics.fmean(ep_losses) if ep_losses else None,
                                "heldout_loss": None, "heldout_ntp": None, "heldout_mtp": None,
