@@ -1,5 +1,8 @@
 # Commands to run on the Mac (large files; FITLAB network is too slow)
 
+> Superseded 2026-10-18: everything is now downloaded directly on FITLAB (CLAUDE.md,
+> `scripts/download_train_data.sh`). Kept for reference only.
+
 Set `ROOT` to this project folder inside iDragonCloud on the Mac:
 
 ```bash
