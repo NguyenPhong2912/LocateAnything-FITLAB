@@ -1,0 +1,93 @@
+"""Teacher-forced box-block records for training and scoring the C3 head (pure Python).
+
+One training sample (la.train.targets.build_sequence with every block kept) gives one
+record per box block: the sequence rows whose hidden states predict x1, y1, x2, y2, the
+target bins, the unrounded target in bin units, and the box's index in the emission
+order. The caller runs the frozen backbone once over the whole sequence and gathers
+hidden[row:row + 4] for each record.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Optional, Sequence
+
+from la import tokens as T
+from la.schemas import DatasetSample
+from la.train.targets import TrainSequence, to_bins
+
+
+@dataclass(frozen=True)
+class BoxBlock:
+    row: int                                   # sequence index of the x1 row (block start + 1)
+    bins: tuple[int, int, int, int]
+    k: int                                     # position in the sample's box emission order
+
+
+def box_blocks(seq: TrainSequence) -> list[BoxBlock]:
+    """Box blocks of `seq` in emission order. Every box unit must have its block (max_blocks=-1)."""
+    if seq.block_kinds is None:
+        raise ValueError("sequence has no block kinds")
+    out: list[BoxBlock] = []
+    for start, kind in zip(seq.block_starts, seq.block_kinds):
+        if kind != "box":
+            continue
+        tg = seq.targets[start:start + T.BLOCK_SIZE]
+        if len(tg) != T.BLOCK_SIZE or tg[0] != T.BOX_START or tg[5] != T.BOX_END \
+                or not all(T.is_coord(t) for t in tg[1:5]):
+            raise ValueError(f"block at {start} is not <box> 4 coords </box>: {tg}")
+        bins = tuple(T.coord_to_bin(t) for t in tg[1:5])
+        out.append(BoxBlock(row=start + 1, bins=bins, k=len(out)))  # type: ignore[arg-type]
+    return out
+
+
+def answer_box_bins(answer_ids: Sequence[int]) -> list[tuple[int, int, int, int]]:
+    """All 4-coordinate boxes of an answer, in order."""
+    ids, out = list(answer_ids), []
+    for i, t in enumerate(ids):
+        if t == T.BOX_START and i + 5 < len(ids) and ids[i + 5] == T.BOX_END \
+                and all(T.is_coord(x) for x in ids[i + 1:i + 5]):
+            out.append(tuple(T.coord_to_bin(x) for x in ids[i + 1:i + 5]))
+    return out  # type: ignore[return-value]
+
+
+def to_cont_bins(xyxy: Sequence[float], width: int, height: int) -> tuple[float, float, float, float]:
+    """Pixels -> unrounded bin units 1000*x/W, clamped to [0, 1000]."""
+    dims = (width, height, width, height)
+    return tuple(min(1000.0, max(0.0, 1000.0 * float(v) / d)) for v, d in zip(xyxy, dims))  # type: ignore[return-value]
+
+
+def continuous_boxes(sample: DatasetSample, bins_list: Sequence[Sequence[int]]
+                     ) -> list[tuple[float, float, float, float]]:
+    """Unrounded target of each emitted box, matched to the GT instance with the same bins.
+
+    Several instances with identical bins are consumed in GT order; a box with no match
+    (should not happen for targets built from `sample`) falls back to its bins.
+    """
+    W, H = sample.width, sample.height
+    table: dict[tuple[int, ...], list[tuple[float, float, float, float]]] = {}
+    for g in sample.gt:
+        if g.ignore or g.kind != "box" or g.xyxy is None:
+            continue
+        table.setdefault(to_bins(g.xyxy, W, H), []).append(to_cont_bins(g.xyxy, W, H))
+    out = []
+    for b in bins_list:
+        q = table.get(tuple(b))
+        out.append(q.pop(0) if q else tuple(float(v) for v in b))  # type: ignore[arg-type]
+    return out  # type: ignore[return-value]
+
+
+@dataclass
+class SampleBoxes:
+    dataset: str
+    sample_id: str
+    blocks: list[BoxBlock]
+    cont: list[tuple[float, float, float, float]]   # per block, same order
+
+
+def sample_boxes(sample: DatasetSample, seq: TrainSequence,
+                 answer_ids: Optional[Sequence[int]] = None) -> SampleBoxes:
+    blocks = box_blocks(seq)
+    if answer_ids is not None and [b.bins for b in blocks] != answer_box_bins(answer_ids):
+        raise ValueError("box blocks do not cover every box of the answer (max_blocks must be -1)")
+    return SampleBoxes(sample.dataset, sample.sample_id, blocks,
+                       continuous_boxes(sample, [b.bins for b in blocks]))
