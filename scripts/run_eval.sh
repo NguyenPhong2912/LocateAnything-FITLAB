@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Launch an eval job in tmux (SPEC §6.7).
+# Launch an eval job in tmux, or with setsid when tmux is missing (SPEC §6.7).
 #
 #   scripts/run_eval.sh CONFIG [--resume RUN_DIR [--retry-errors]] [--yes] [--limit N]
 #
@@ -61,9 +61,16 @@ if command -v tmux >/dev/null 2>&1; then
       exit 1
     fi
   done
-else
-  echo "tmux not found" >&2; exit 1
 fi
+# Jobs started without tmux (setsid fallback below) leave RUN_DIR/pid; busy while alive.
+for pf in "$ROOT"/runs/*/*/pid; do
+  [ -f "$pf" ] || continue
+  rd="$(dirname "$pf")"
+  if [ ! -f "$rd/exit_code" ] && kill -0 "$(cat "$pf")" 2>/dev/null; then
+    echo "refusing: background job pid $(cat "$pf") is still running (run dir: $rd)." >&2
+    exit 1
+  fi
+done
 
 # 2. GPU state and estimate
 SMI_TMP="$(mktemp)"
@@ -122,14 +129,24 @@ echo \${PIPESTATUS[0]} > '$RUN_DIR/exit_code'
 EOF
 chmod +x "$RUN_DIR/launch.sh"
 
-tmux new-session -d -s "$SESSION" -e "LA_RUN_DIR=$RUN_DIR" "bash '$RUN_DIR/launch.sh'"
-tmux set-environment -t "$SESSION" LA_RUN_DIR "$RUN_DIR"
+if command -v tmux >/dev/null 2>&1; then
+  tmux new-session -d -s "$SESSION" -e "LA_RUN_DIR=$RUN_DIR" "bash '$RUN_DIR/launch.sh'"
+  tmux set-environment -t "$SESSION" LA_RUN_DIR "$RUN_DIR"
+  STARTED="tmux session $SESSION"
+  ATTACH="tmux attach -t $SESSION        (detach: Ctrl-b d)"
+else
+  # No tmux on this machine: detach with setsid so the job survives the shell.
+  setsid nohup bash "$RUN_DIR/launch.sh" > "$RUN_DIR/nohup.out" 2>&1 < /dev/null &
+  echo $! > "$RUN_DIR/pid"
+  STARTED="background job pid $(cat "$RUN_DIR/pid") (no tmux; stop with: kill -INT -$(cat "$RUN_DIR/pid"))"
+  ATTACH="ps -o pid,etime,cmd -g $(cat "$RUN_DIR/pid")"
+fi
 
 cat <<EOF
-started tmux session $SESSION
+started $STARTED
 run dir: $RUN_DIR
 monitor:
-  tmux attach -t $SESSION        (detach: Ctrl-b d)
+  $ATTACH
   tail -f '$RUN_DIR/log.txt'
   cat '$RUN_DIR/status.json'
   cat '$RUN_DIR/exit_code'       (exists when finished; 0 = ok, 130 = interrupted, 3 = aborted)

@@ -39,12 +39,19 @@ if command -v tmux >/dev/null 2>&1; then
     echo "refusing: finished session '$SESSION' still exists; close it with: tmux kill-session -t $SESSION" >&2
     exit 1
   fi
-else
-  echo "tmux not found" >&2; exit 1
 fi
+# Jobs started without tmux (setsid fallback below) leave RUN_DIR/pid; busy while alive.
+for pf in "$ROOT"/runs/*/*/pid; do
+  [ -f "$pf" ] || continue
+  rd="$(dirname "$pf")"
+  if [ ! -f "$rd/exit_code" ] && kill -0 "$(cat "$pf")" 2>/dev/null; then
+    echo "refusing: background job pid $(cat "$pf") is still running (run dir: $rd)." >&2
+    exit 1
+  fi
+done
 
 "$PY" -c "import torch, sys; sys.exit(0 if torch.cuda.is_available() else 3)" 2>/dev/null || {
-  echo "torch with CUDA is not importable from $PY (install torch into .venv first)" >&2; exit 2; }
+  echo "torch with CUDA is not importable from $PY (install torch into \$LA_VENV first)" >&2; exit 2; }
 
 echo "== GPU =="
 nvidia-smi --query-gpu=index,name,memory.used,memory.free,utilization.gpu --format=csv 2>/dev/null || true
@@ -62,14 +69,24 @@ echo \${PIPESTATUS[0]} > '$RUN_DIR/exit_code'
 EOF
 chmod +x "$RUN_DIR/launch.sh"
 
-tmux new-session -d -s "$SESSION" -e "LA_RUN_DIR=$RUN_DIR" "bash '$RUN_DIR/launch.sh'"
-tmux set-environment -t "$SESSION" LA_RUN_DIR "$RUN_DIR"
+if command -v tmux >/dev/null 2>&1; then
+  tmux new-session -d -s "$SESSION" -e "LA_RUN_DIR=$RUN_DIR" "bash '$RUN_DIR/launch.sh'"
+  tmux set-environment -t "$SESSION" LA_RUN_DIR "$RUN_DIR"
+  STARTED="tmux session $SESSION"
+  ATTACH="tmux attach -t $SESSION        (detach: Ctrl-b d)"
+else
+  # No tmux on this machine: detach with setsid so the job survives the shell.
+  setsid nohup bash "$RUN_DIR/launch.sh" > "$RUN_DIR/nohup.out" 2>&1 < /dev/null &
+  echo $! > "$RUN_DIR/pid"
+  STARTED="background job pid $(cat "$RUN_DIR/pid") (no tmux; stop with: kill -INT -$(cat "$RUN_DIR/pid"))"
+  ATTACH="ps -o pid,etime,cmd -g $(cat "$RUN_DIR/pid")"
+fi
 
 cat <<EOF
-started tmux session $SESSION
+started $STARTED
 run dir: $RUN_DIR
 monitor:
-  tmux attach -t $SESSION        (detach: Ctrl-b d)
+  $ATTACH
   tail -f '$RUN_DIR/log.txt'
   python -m json.tool '$RUN_DIR/smoke.json' | less
   cat '$RUN_DIR/exit_code'       (exists when finished; 0 = ok)

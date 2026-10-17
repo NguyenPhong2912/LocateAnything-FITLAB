@@ -9,3 +9,4 @@ __pycache__/
 .pytest_cache/
 # NVIDIA model code copy: license-restricted, re-fetch from HF instead of committing
 refs/
+.venv-coder/

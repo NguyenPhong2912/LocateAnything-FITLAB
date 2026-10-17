@@ -35,3 +35,26 @@ bash env/setup_venv.sh torch
 bash env/setup_venv.sh post
 bash scripts/env_check.sh
 ```
+
+## 3. Full offline wheel set for coder-2474802010304 (no internet; system Python 3.12, glibc 2.39)
+
+This machine cannot reach PyPI at all, so the small packages come from the Mac too (~3.5-4.5 GB in total, mostly torch + nvidia-*).
+
+```bash
+mkdir -p "$ROOT/wheels/py312"
+pip download -r "$ROOT/env/requirements-offline-py312.txt" \
+  --index-url https://download.pytorch.org/whl/cu128 \
+  --extra-index-url https://pypi.org/simple \
+  --platform manylinux_2_28_x86_64 --platform manylinux_2_27_x86_64 \
+  --platform manylinux_2_17_x86_64 --platform manylinux2014_x86_64 \
+  --platform manylinux2010_x86_64 --platform manylinux1_x86_64 --platform any \
+  --python-version 3.12 --implementation cp --abi cp312 --abi abi3 --abi none \
+  --only-binary=:all: -d "$ROOT/wheels/py312"
+```
+
+After sync finishes (on coder-2474802010304):
+
+```bash
+bash env/setup_venv.sh offline312
+source env/fitlab.env && python -c "import torch; print(torch.cuda.get_device_capability())"   # (7, 5)
+```
