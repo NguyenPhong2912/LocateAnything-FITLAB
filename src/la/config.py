@@ -61,6 +61,8 @@ class ModelCfg:
     in_token_limit: Optional[int] = None
     adapter: Optional[str] = None
     patches: PatchesCfg = field(default_factory=PatchesCfg)
+    gpu_budget_gb: Optional[float] = None     # set -> partial CPU offload (la.offload); also
+                                              # set runtime.min_free_vram_gb to about this value
 
 
 @dataclass

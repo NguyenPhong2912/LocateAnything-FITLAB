@@ -92,7 +92,9 @@ def load_turing(model_dir: str, dtype: Any = None, device: str = "cuda",
 
 
 def _load(model_dir: str, dtype: Any, device: str, patches: Optional[TuringPatches],
-          in_token_limit: Optional[int], adapter_dir: Optional[str]) -> "ModelHandle":
+          in_token_limit: Optional[int], adapter_dir: Optional[str],
+          gpu_budget_gb: Optional[float] = None,
+          offload_reserve_gb: float = 2.0) -> "ModelHandle":
     from transformers import AutoModel, AutoProcessor, AutoTokenizer
     from la.model import ModelHandle
 
@@ -116,13 +118,20 @@ def _load(model_dir: str, dtype: Any, device: str, patches: Optional[TuringPatch
         attn_implementation="sdpa",      # overrides config.json "_attn_implementation": "magi"
         trust_remote_code=True,
     ).eval()
-    model = _place(model, device, patches, adapter_dir)
+    if gpu_budget_gb is None:
+        model = _place(model, device, patches, adapter_dir)
+        offload_report = None
+    else:
+        model, offload_report = _place_offloaded(model, device, patches, adapter_dir,
+                                                 gpu_budget_gb, offload_reserve_gb)
     adapter = adapter_dir
 
     handle = _make_handle(model, tokenizer, processor, tdtype, device, effective_limit, patches)
     handle.adapter = adapter
     apply_runtime_patches(handle)
     handle.backend_report = check_backends(handle)
+    if offload_report is not None:
+        handle.backend_report["offload"] = offload_report.to_json()
     return handle
 
 
@@ -136,6 +145,18 @@ def _place(model: Any, device: Any, patches: TuringPatches, adapter_dir: Optiona
     if patches.share_rope:
         share_rope_cache(model)          # after every .to(): this is the one that saves VRAM
     return model
+
+
+def _place_offloaded(model: Any, device: Any, patches: TuringPatches, adapter_dir: Optional[str],
+                     gpu_budget_gb: float, reserve_gb: float) -> tuple:
+    """Like _place, but merges the adapter on CPU and offloads decoder layers (la.offload)."""
+    from la.offload import place_with_offload
+    if adapter_dir is not None:
+        _merge_adapter(model, adapter_dir)
+    if patches.share_rope:
+        share_rope_cache(model)          # place_with_offload keeps shared buffers shared
+    report = place_with_offload(model, device, gpu_budget_gb * 1024, reserve_gb * 1024)
+    return model, report
 
 
 def _make_handle(model: Any, tokenizer: Any, processor: Any, dtype: Any, device: str,

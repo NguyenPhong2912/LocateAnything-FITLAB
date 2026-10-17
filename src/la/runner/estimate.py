@@ -84,6 +84,8 @@ def load_calibration(cfg: EvalConfig) -> Optional[dict]:
         return None
     if d.get("dtype") and d["dtype"] != cfg.model.dtype:
         return None
+    if bool(d.get("offloaded")) != (cfg.model.gpu_budget_gb is not None):
+        return None                      # offloaded timings only calibrate offloaded runs
     return d
 
 

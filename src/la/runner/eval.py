@@ -662,7 +662,8 @@ def main(argv: list[str] | None = None) -> int:
         handle = load_model(cfg.model.dir, dtype=cfg.model.dtype,
                             patches=TuringPatches.from_any(cfg.model.patches),
                             in_token_limit=cfg.model.in_token_limit,
-                            adapter_dir=cfg.model.adapter, device=cfg.runtime.device)
+                            adapter_dir=cfg.model.adapter, device=cfg.runtime.device,
+                            gpu_budget_gb=cfg.model.gpu_budget_gb)
         check_stop()
         from la.runner.rundir import software_info
         update_meta(run_dir, backend_report=getattr(handle, "backend_report", {}),

@@ -463,6 +463,9 @@ def main(argv: Optional[list[str]] = None) -> int:
     ap.add_argument("--config", default=str(ROOT / "configs" / "smoke.yaml"))
     ap.add_argument("--images", nargs="*", default=[], help="PATH[::task[::cat1,cat2]]")
     ap.add_argument("--skip-fp32", action="store_true")
+    ap.add_argument("--gpu-budget-gb", type=float, default=None,
+                    help="offload decoder layers to CPU to fit this GPU budget (la.offload); "
+                         "replaces the min_free_gb gate; timings are then not comparable")
     ap.add_argument("--run-dir", default=None)
     ap.add_argument("--dry-run", action="store_true", help="resolve images/prompts only; no torch")
     args = ap.parse_args(argv)
@@ -498,8 +501,15 @@ def main(argv: Optional[list[str]] = None) -> int:
     if free0 is None:
         log("refusing: free GPU memory could not be read (shared GPU)")
         return 2
-    if free0 < float(sc.get("min_free_gb", 11.0)) * 1024:
-        log(f"refusing: {free0:.0f} MB free < {sc.get('min_free_gb')} GB (shared GPU)")
+    budget = args.gpu_budget_gb
+    if budget is not None:
+        if free0 < (budget + 0.5) * 1024:
+            log(f"refusing: {free0:.0f} MB free < budget {budget} GB + 0.5 GB margin")
+            return 2
+        log(f"offload mode: GPU budget {budget} GB (timings not comparable)")
+    elif free0 < float(sc.get("min_free_gb", 11.0)) * 1024:
+        log(f"refusing: {free0:.0f} MB free < {sc.get('min_free_gb')} GB (shared GPU); "
+            f"use --gpu-budget-gb to run with partial offload")
         return 2
 
     smoke_path = os.path.join(run_dir, "smoke.json")
@@ -523,7 +533,8 @@ def main(argv: Optional[list[str]] = None) -> int:
 
     # Step 1 ---------------------------------------------------------------------------------
     t0 = time.perf_counter()
-    handle = load_model(m["dir"], "float16", patches=patches, in_token_limit=m.get("in_token_limit"))
+    handle = load_model(m["dir"], "float16", patches=patches, in_token_limit=m.get("in_token_limit"),
+                        gpu_budget_gb=budget)
     load_s = time.perf_counter() - t0
     tok = handle.tokenizer
     smoke["backend"] = dict(handle.backend_report, load_s=load_s,
@@ -642,6 +653,9 @@ def main(argv: Optional[list[str]] = None) -> int:
 
     smoke["open_items"] = open_items(records, images, tok.decode([NONE_WORD]))
     calib = calibration(records, hostname, "float16")
+    if budget is not None:
+        calib["offloaded"] = True          # D's estimator must not trust these timings
+        calib["gpu_budget_gb"] = budget
     write_json(os.path.join(run_dir, "calibration.json"), calib)
     save()
 
@@ -655,13 +669,13 @@ def main(argv: Optional[list[str]] = None) -> int:
         smoke["fp16_vs_fp32"] = "skipped"
     else:
         free, _ = free_mb(torch)
-        need = float(sc.get("fp32_min_free_gb", 18.0)) * 1024
+        need = (float(sc.get("fp32_min_free_gb", 18.0)) if budget is None else budget + 0.5) * 1024
         if free is None or free < need:
             smoke["fp16_vs_fp32"] = "skipped"
             smoke["fp16_vs_fp32_reason"] = f"{free} MB free < {need:.0f} MB"
         else:
             handle32 = load_model(m["dir"], "float32", patches=patches,
-                                  in_token_limit=m.get("in_token_limit"))
+                                  in_token_limit=m.get("in_token_limit"), gpu_budget_gb=budget)
             runner32 = Runner(handle32, run_id)
             per_run = []
             for idx, img in enumerate(images):
