@@ -173,6 +173,9 @@ def write_meta(run_dir: str, cfg_dict: dict, extra: dict) -> None:
 
     On an existing meta.json (resume) the original start_time is kept, the resume time is
     appended to "resumed_at", and end_time/exit_status are reset unless `extra` sets them.
+    Provenance (hostname, git_commit, git_dirty, src_sha256) also keeps the original values;
+    each resume's own values go to "resumes", and "provenance_mixed" is set when any differ,
+    because preds.jsonl then holds lines from more than one code version or machine.
     """
     path = Path(run_dir) / "meta.json"
     old: dict = read_json(path) if path.exists() else {}
@@ -212,6 +215,18 @@ def write_meta(run_dir: str, cfg_dict: dict, extra: dict) -> None:
         for k in ("gpu_other_procs_at_start", "driver", "gpu_name"):
             if old.get(k):
                 meta[k] = old[k]
+        prov = ("hostname", "git_commit", "git_dirty", "src_sha256")
+        now = {k: meta[k] for k in prov}
+        meta["resumes"] = list(old.get("resumes", [])) + [dict(now, time=meta["resumed_at"][-1])]
+        for k in prov:
+            if k in old:
+                meta[k] = old[k]
+        mixed = bool(old.get("provenance_mixed")) or any(now[k] != meta[k] for k in prov)
+        meta["provenance_mixed"] = mixed
+        if mixed:
+            print(f"WARNING: resuming {run_dir} with different provenance than the original "
+                  f"run (see meta.json 'resumes'); preds.jsonl mixes code versions/hosts",
+                  file=sys.stderr)
     meta.update(extra)
     write_json_atomic(path, meta)
 

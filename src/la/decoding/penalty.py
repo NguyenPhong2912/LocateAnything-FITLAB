@@ -54,7 +54,10 @@ class FuzzyCfg:
 class DupBoxCfg:
     enabled: bool = False
     strength: float = 2.0         # HF-style factor on the duplicate-completing coord; inf = ban
-    scope: DupScope = "category"  # category: boxes since the last <ref> or </c>; all: whole answer
+    # all: whole answer (CLAUDE.md P2: penalize a box equal to any earlier box). category:
+    # boxes since the last <ref> or </c>; OCR answers open a <ref> per text line, so there it
+    # never sees an earlier box and the dup term cannot fire (risk review 2026-10-17).
+    scope: DupScope = "all"
     fuzzy: Optional[FuzzyCfg] = None
 
     def __post_init__(self) -> None:

@@ -28,7 +28,9 @@ class VerifyCfg:
     tau: float = 0.9                # per-box IoU guarantee (sweep 0.95/0.9/0.8)
     kmax: int = 8
     point_k: int = 1
-    accept_rule: Literal["argmax", "speculative"] = "argmax"
+    # speculative is exact w.r.t. AR sampling for k=0 and equals argmax under greedy; argmax
+    # under sampling keeps any draft equal to the AR mode (near-greedy), so configs reject it.
+    accept_rule: Literal["argmax", "speculative"] = "speculative"
     draft_mode: Literal["fast"] = "fast"   # drafting uses fast-mode decode_bbox_avg (no is_abnormal)
 
     def __post_init__(self) -> None:

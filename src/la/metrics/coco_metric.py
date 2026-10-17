@@ -158,6 +158,14 @@ def _last_positive(q: Optional[list[float]]) -> Optional[float]:
     return None
 
 
+def coco_image_order(samples: Sequence[DatasetSample]) -> list[int]:
+    """Indices of `samples` in FastEvaluate image order (see `coco_f1_compat`)."""
+    pos = [s.meta.get("coco_img_index") if isinstance(s.meta, dict) else None for s in samples]
+    if all(isinstance(p, int) for p in pos):
+        return sorted(range(len(samples)), key=lambda i: (pos[i], samples[i].sample_id))
+    return sorted(range(len(samples)), key=lambda i: samples[i].sample_id)
+
+
 def coco_f1_compat(samples: Sequence[DatasetSample], preds: Sequence[list[PredItem]],
                    thrs: Sequence[float] = IOU_THRS, max_dets: int = 100, *,
                    replicate_bug: bool = True, positive_only: bool = True,
@@ -175,6 +183,12 @@ def coco_f1_compat(samples: Sequence[DatasetSample], preds: Sequence[list[PredIt
     the items of image i with LA-eval `extracted_predictions` (`la_extracted_predictions`
     with points=False); otherwise items are grouped by raw label, as `parse_prediction`
     does. Output keys as `dataset_f1`.
+
+    Images are evaluated in FastEvaluate's `params.imgIds` order, i.e. the position of each
+    image in the `images` array of instances_val2017.json (meta["coco_img_index"], set by
+    `attach_coco_crowd`), whatever the input order: with tied scores the precision at the
+    last recall step depends on that order. Without the index for every sample, images are
+    sorted by sample_id so the result is still order-independent.
     """
     if len(samples) != len(preds) or (extracted is not None and len(extracted) != len(preds)):
         raise ValueError("samples, preds and extracted differ in length")
@@ -191,9 +205,10 @@ def coco_f1_compat(samples: Sequence[DatasetSample], preds: Sequence[list[PredIt
     rank = {_cat_key(c): i for i, c in enumerate(order)}
     cats = sorted(present, key=lambda k: (rank.get(k, len(rank)), present.index(k)))
 
-    # per category: list of per-image evaluateImg results, images in sample order
+    # per category: list of per-image evaluateImg results, images in GT-json order
     per_cat: dict[str, list] = {k: [] for k in cats}
-    for i, (s, items) in enumerate(zip(samples, preds)):
+    for i in coco_image_order(samples):
+        s, items = samples[i], preds[i]
         w, h = (wh[i] if wh is not None else (s.width, s.height))
         gt_by: dict[str, list[tuple[list[float], bool]]] = {}
         for g in s.gt:

@@ -47,7 +47,7 @@ decoding:
         tau: 0.9
         kmax: 8
         point_k: 1
-        accept_rule: argmax
+        accept_rule: speculative
         draft_mode: fast
     - name: v2_tol90                  # V2: struct+text exact, coords within k(box, tau=0.9)
       modes: [hybrid]
@@ -59,7 +59,7 @@ decoding:
         tau: 0.9
         kmax: 8
         point_k: 1
-        accept_rule: argmax
+        accept_rule: speculative
         draft_mode: fast
     - name: v2_tol95                  # V2, tau=0.95
       modes: [hybrid]
@@ -71,7 +71,7 @@ decoding:
         tau: 0.95
         kmax: 8
         point_k: 1
-        accept_rule: argmax
+        accept_rule: speculative
         draft_mode: fast
     - name: v2_tol80                  # V2, tau=0.8
       modes: [hybrid]
@@ -83,7 +83,7 @@ decoding:
         tau: 0.8
         kmax: 8
         point_k: 1
-        accept_rule: argmax
+        accept_rule: speculative
         draft_mode: fast
     - name: v3_tol90_notext           # V3: V2 tau=0.9 without text verification
       modes: [hybrid]
@@ -95,7 +95,7 @@ decoding:
         tau: 0.9
         kmax: 8
         point_k: 1
-        accept_rule: argmax
+        accept_rule: speculative
         draft_mode: fast
 metrics:
   iou_thrs: null

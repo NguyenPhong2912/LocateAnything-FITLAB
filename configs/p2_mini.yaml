@@ -40,21 +40,21 @@ decoding:
         exempt_coords: true
         exempt_struct: false
         include_prompt: true
-        dup_box: {enabled: false, strength: 2.0, scope: category, fuzzy: null}
+        dup_box: {enabled: false, strength: 2.0, scope: all, fuzzy: null}
     - name: exempt_coord_struct       # also exempt <box> </box> none <null> <|im_end|>
       loop: stock
       penalty:
         exempt_coords: true
         exempt_struct: true
         include_prompt: true
-        dup_box: {enabled: false, strength: 2.0, scope: category, fuzzy: null}
+        dup_box: {enabled: false, strength: 2.0, scope: all, fuzzy: null}
     - name: exempt_coord_dup          # coords exempt, but a box that repeats an earlier one is penalized
       loop: stock
       penalty:
         exempt_coords: true
         exempt_struct: false
         include_prompt: true
-        dup_box: {enabled: true, strength: 2.0, scope: category, fuzzy: null}
+        dup_box: {enabled: true, strength: 2.0, scope: all, fuzzy: null}
 metrics:
   iou_thrs: null
 runtime:

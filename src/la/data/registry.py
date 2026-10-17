@@ -175,10 +175,12 @@ def samples_for_rows(name: str, rows: Sequence[dict], split: str = "full",
 
 
 _CROWD_CACHE: dict[tuple[str, float], dict[str, list[tuple[str, tuple[float, ...]]]]] = {}
+_IMG_POS_CACHE: dict[tuple[str, float], dict[str, int]] = {}
 
 
 def _coco_crowd_index(path: str) -> dict[str, list[tuple[str, tuple[float, ...]]]]:
-    """file_name -> [(category name, xyxy)] of iscrowd=1 annotations, annotation order."""
+    """file_name -> [(category name, xyxy)] of iscrowd=1 annotations, annotation order.
+    Also fills `_IMG_POS_CACHE`: file_name -> position in the json `images` array."""
     key = (path, os.path.getmtime(path))
     if key not in _CROWD_CACHE:
         with open(path, "r", encoding="utf-8") as fh:
@@ -194,11 +196,14 @@ def _coco_crowd_index(path: str) -> dict[str, list[tuple[str, tuple[float, ...]]
                 (names[int(a["category_id"])], (x, y, x + w, y + h)))
         _CROWD_CACHE.clear()
         _CROWD_CACHE[key] = idx
+        _IMG_POS_CACHE.clear()
+        _IMG_POS_CACHE[key] = {str(im["file_name"]): i for i, im in enumerate(ann["images"])}
     return _CROWD_CACHE[key]
 
 
 def attach_coco_crowd(samples: list[DatasetSample], instances_json: str) -> list[DatasetSample]:
-    """Append the official crowd boxes as GTInstance(ignore=True) (meta["crowd"] = count).
+    """Append the official crowd boxes as GTInstance(ignore=True) (meta["crowd"] = count)
+    and record meta["coco_img_index"], the image's position in the json `images` array.
 
     Without the json, samples are returned unchanged with meta["crowd"] = None and one
     warning; COCO precision is then slightly pessimistic on crowd regions.
@@ -212,12 +217,16 @@ def attach_coco_crowd(samples: list[DatasetSample], instances_json: str) -> list
             s.meta["crowd"] = None
         return samples
     idx = _coco_crowd_index(instances_json)
+    pos = _IMG_POS_CACHE[(instances_json, os.path.getmtime(instances_json))]
     out: list[DatasetSample] = []
     for s in samples:
-        crowd = idx.get(os.path.basename(s.sample_id), [])
+        name = os.path.basename(s.sample_id)
+        crowd = idx.get(name, [])
         extra = tuple(GTInstance(label=lab, kind="box", xyxy=xyxy, ignore=True)  # type: ignore[arg-type]
                       for lab, xyxy in crowd)
         meta = dict(s.meta, crowd=len(extra))
+        if name in pos:
+            meta["coco_img_index"] = pos[name]       # FastEvaluate image order (coco_metric)
         out.append(dataclasses.replace(s, gt=s.gt + extra, meta=meta))
     return out
 

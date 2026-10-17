@@ -364,6 +364,13 @@ def _resolve_and_validate(cfg: EvalConfig) -> None:
             raise ValueError(f"{p}.verify: only modes fast/hybrid (set {p}.modes)")
         v.penalty = _decoding_block("PenaltyCfg", v.penalty, f"{p}.penalty")
         v.verify = _decoding_block("VerifyCfg", v.verify, f"{p}.verify")
+        rule = (v.verify.get("accept_rule") if isinstance(v.verify, dict)
+                else getattr(v.verify, "accept_rule", None))
+        if rule == "argmax" and g.seeds:
+            # argmax acceptance keeps a draft whenever it equals the AR mode, so sampled runs
+            # decode near-greedily and are not comparable to sampled slow/fast/hybrid.
+            raise ValueError(f"{p}.verify.accept_rule: argmax is only valid for greedy runs; "
+                             "use speculative with sampling seeds (or generation.seeds: [])")
 
     if cfg.metrics.iou_thrs is not None:
         t = cfg.metrics.iou_thrs

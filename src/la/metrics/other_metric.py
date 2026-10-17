@@ -13,7 +13,7 @@ import statistics
 from typing import Literal, Optional, Sequence
 
 from la.metrics.geometry import iou_xyxy, item_coords, la_clamp_box, la_clamp_point
-from la.metrics.textnorm import normalize_category_name
+from la.metrics.textnorm import normalize_category_name, normalize_text_exact
 from la.schemas import DatasetSample, GTInstance, PredItem
 
 PR = tuple[float, float, int, int, int]          # (P, R, matches, total_gt, total_pred)
@@ -158,6 +158,8 @@ def _label_key(label: Optional[str], mode: LabelMode) -> Optional[str]:
         return ""
     if label is None:
         return None
+    if mode == "text_exact":
+        return normalize_text_exact(label)
     return normalize_category_name(label)
 
 
@@ -191,8 +193,9 @@ def image_pr_clean(gt_items: Sequence[GTInstance], pred_items: Sequence[PredItem
       match an ignored GT (same rule, after the non-ignored pass) are removed from total_pred.
     - Preds: every parsed box (LA-compatible or not, labelled or not). With `wh`, geometry is
       the LA clamp from bins, so compat and clean differ only in grouping.
-    - label_mode "agnostic": geometry only; "class" and "text_exact": keys compared after
-      `normalize_category_name`; an unlabelled pred never matches.
+    - label_mode "agnostic": geometry only; "class": keys compared after
+      `normalize_category_name`; "text_exact": after `normalize_text_exact` (digits kept);
+      an unlabelled pred never matches.
     """
     gts = [(_label_key(g.label, label_mode), [float(v) for v in g.xyxy])
            for g in gt_items if g.kind == "box" and g.xyxy is not None and not g.ignore]

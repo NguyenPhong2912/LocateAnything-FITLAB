@@ -38,14 +38,14 @@ decoding:
         exempt_coords: true
         exempt_struct: false
         include_prompt: true
-        dup_box: {enabled: false, strength: 2.0, scope: category, fuzzy: null}
+        dup_box: {enabled: false, strength: 2.0, scope: all, fuzzy: null}
     - name: exempt_coord_dup
       loop: stock
       penalty:
         exempt_coords: true
         exempt_struct: false
         include_prompt: true
-        dup_box: {enabled: true, strength: 2.0, scope: category, fuzzy: null}
+        dup_box: {enabled: true, strength: 2.0, scope: all, fuzzy: null}
 metrics:
   iou_thrs: null
 runtime:
