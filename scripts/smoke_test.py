@@ -466,6 +466,11 @@ def main(argv: Optional[list[str]] = None) -> int:
     ap.add_argument("--gpu-budget-gb", type=float, default=None,
                     help="offload decoder layers to CPU to fit this GPU budget (la.offload); "
                          "replaces the min_free_gb gate; timings are then not comparable")
+    ap.add_argument("--reference-device", choices=["cuda", "cpu"], default="cuda",
+                    help="where the fp32 reference runs; cpu also runs the patch identity "
+                         "check in fp32 on CPU when step 3 had to skip it")
+    ap.add_argument("--offload-reserve-gb", type=float, default=2.0,
+                    help="part of the GPU budget kept for activations and KV cache")
     ap.add_argument("--run-dir", default=None)
     ap.add_argument("--dry-run", action="store_true", help="resolve images/prompts only; no torch")
     args = ap.parse_args(argv)
@@ -534,7 +539,7 @@ def main(argv: Optional[list[str]] = None) -> int:
     # Step 1 ---------------------------------------------------------------------------------
     t0 = time.perf_counter()
     handle = load_model(m["dir"], "float16", patches=patches, in_token_limit=m.get("in_token_limit"),
-                        gpu_budget_gb=budget)
+                        gpu_budget_gb=budget, offload_reserve_gb=args.offload_reserve_gb)
     load_s = time.perf_counter() - t0
     tok = handle.tokenizer
     smoke["backend"] = dict(handle.backend_report, load_s=load_s,
@@ -665,18 +670,36 @@ def main(argv: Optional[list[str]] = None) -> int:
     del handle
     gc.collect()
     torch.cuda.empty_cache()
+    on_cpu = args.reference_device == "cpu"
     if args.skip_fp32:
         smoke["fp16_vs_fp32"] = "skipped"
     else:
         free, _ = free_mb(torch)
         need = (float(sc.get("fp32_min_free_gb", 18.0)) if budget is None else budget + 0.5) * 1024
-        if free is None or free < need:
+        handle32 = None
+        if not on_cpu and (free is None or free < need):
             smoke["fp16_vs_fp32"] = "skipped"
             smoke["fp16_vs_fp32_reason"] = f"{free} MB free < {need:.0f} MB"
         else:
-            handle32 = load_model(m["dir"], "float32", patches=patches,
-                                  in_token_limit=m.get("in_token_limit"), gpu_budget_gb=budget)
+            try:
+                if on_cpu:
+                    torch.set_num_threads(os.cpu_count() or 1)
+                    handle32 = load_model(m["dir"], "float32", patches=patches,
+                                          in_token_limit=m.get("in_token_limit"), device="cpu")
+                else:
+                    handle32 = load_model(m["dir"], "float32", patches=patches,
+                                          in_token_limit=m.get("in_token_limit"),
+                                          gpu_budget_gb=budget,
+                                          offload_reserve_gb=args.offload_reserve_gb)
+            except RuntimeError as exc:          # e.g. fp32 does not fit the offload budget
+                smoke["fp16_vs_fp32"] = "skipped"
+                smoke["fp16_vs_fp32_reason"] = f"fp32 load failed: {exc}"
+                log(f"fp32 reference skipped: {exc}")
+        if handle32 is not None:
+            log(f"fp32 reference on {args.reference_device}")
+            smoke["fp32_reference_device"] = args.reference_device
             runner32 = Runner(handle32, run_id)
+            raws32: dict = {}
             per_run = []
             for idx, img in enumerate(images):
                 if idx not in pil:
@@ -685,6 +708,7 @@ def main(argv: Optional[list[str]] = None) -> int:
                     ref = raws.get((idx, mode))
                     rec32, raw32 = runner32.run(img, pil[idx], gen_params(cfg, mode),
                                                 variant="fp32")
+                    raws32[(idx, mode)] = raw32
                     if ref is None or raw32 is None:
                         per_run.append({"image": idx, "mode": mode, "error": rec32.error})
                         continue
@@ -709,6 +733,32 @@ def main(argv: Optional[list[str]] = None) -> int:
                 "iou95_fraction_of_max_boxes": (sum(r["n_matched_iou95"] for r in ok) / n_union
                                                 if n_union else None),
                 "per_run": per_run}
+            save()
+            if on_cpu and "skipped" in smoke["patch_identity"]:
+                cand32 = sorted((w * h, i) for i, (w, h) in sizes.items())
+                if cand32:
+                    i = cand32[0][1]
+                    img = images[i]
+                    detail32: dict[str, dict] = {}
+                    try:
+                        with unpatched(handle32):
+                            for mode in modes:
+                                ref = raws32.get((i, mode))
+                                rec, raw = runner32.run(img, pil[i], gen_params(cfg, mode),
+                                                        variant="fp32_unpatched")
+                                if ref is None or raw is None:
+                                    detail32[mode] = {"error": rec.error or "patched run failed"}
+                                    continue
+                                detail32[mode] = compare_ids(ref.new_token_ids, raw.new_token_ids)
+                        smoke["patch_identity"] = {mode: bool(d.get("identical"))
+                                                   for mode, d in detail32.items()}
+                        smoke["patch_identity_detail"] = {
+                            "image": f"{img.dataset}/{img.sample_id}", "dtype": "float32",
+                            "device": "cpu", **detail32}
+                    except Exception as exc:  # noqa: BLE001
+                        log(traceback.format_exc())
+                        smoke["patch_identity_detail"] = {"cpu_fp32_failed": str(exc), **detail32}
+                    log(f"patch identity (fp32, cpu): {smoke['patch_identity']}")
             del runner32, handle32
             gc.collect()
             torch.cuda.empty_cache()
