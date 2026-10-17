@@ -28,6 +28,7 @@ SESSION="la-smoke"
 
 if command -v tmux >/dev/null 2>&1; then
   for s in $(tmux ls -F '#{session_name}' 2>/dev/null | grep '^la-' || true); do
+    [ "$s" = "la-queue" ] && continue   # the job queue itself (scripts/queue.sh) is not a job
     rd="$(tmux show-environment -t "$s" LA_RUN_DIR 2>/dev/null | sed -n 's/^LA_RUN_DIR=//p' || true)"
     if [ -z "$rd" ] || [ ! -f "$rd/exit_code" ]; then
       echo "refusing: tmux session '$s' is still running a job (run dir: ${rd:-unknown})." >&2

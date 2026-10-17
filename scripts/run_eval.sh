@@ -57,6 +57,7 @@ SESSION="la-$JOB"
 # 1. one GPU job at a time
 if command -v tmux >/dev/null 2>&1; then
   for s in $(tmux ls -F '#{session_name}' 2>/dev/null | grep '^la-' || true); do
+    [ "$s" = "la-queue" ] && continue   # the job queue itself (scripts/queue.sh) is not a job
     # `|| true`: show-environment fails for a session without LA_RUN_DIR (pipefail + set -e
     # would otherwise exit silently); such a session counts as busy below.
     rd="$(tmux show-environment -t "$s" LA_RUN_DIR 2>/dev/null | sed -n 's/^LA_RUN_DIR=//p' || true)"
