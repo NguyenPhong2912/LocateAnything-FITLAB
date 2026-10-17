@@ -1,0 +1,11 @@
+.venv/
+runs/
+models/
+datasets/
+wheels/
+__pycache__/
+*.pyc
+.venv311/
+.pytest_cache/
+# NVIDIA model code copy: license-restricted, re-fetch from HF instead of committing
+refs/
