@@ -1,7 +1,11 @@
 #!/usr/bin/env bash
 # Launch an eval job in tmux, or with setsid when tmux is missing (SPEC §6.7).
 #
-#   scripts/run_eval.sh CONFIG [--resume RUN_DIR [--retry-errors]] [--yes] [--limit N]
+#   scripts/run_eval.sh CONFIG [--resume RUN_DIR [--retry-errors]] [--yes] [--limit N] [--parallel]
+#
+# --parallel: allow this job next to running jobs with a different job name (Phong's OK,
+# 2026-10-18, when the GPU is otherwise idle). A second copy of the same job still refuses.
+# Timings of jobs that share the GPU are not usable for speed comparisons.
 #
 # --retry-errors (resume only): drop errored lines (OOM, exceptions) from preds.jsonl and rerun
 # them. NO_VRAM lines are rerun on every resume anyway.
@@ -17,15 +21,16 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-usage() { echo "usage: $0 CONFIG [--resume RUN_DIR [--retry-errors]] [--yes] [--limit N]" >&2; exit 2; }
+usage() { echo "usage: $0 CONFIG [--resume RUN_DIR [--retry-errors]] [--yes] [--limit N] [--parallel]" >&2; exit 2; }
 
-CONFIG=""; RESUME=""; YES=0; LIMIT=""; RETRY=0
+CONFIG=""; RESUME=""; YES=0; LIMIT=""; RETRY=0; PARALLEL=0
 while [ $# -gt 0 ]; do
   case "$1" in
     --resume) RESUME="${2:?}"; shift 2 ;;
     --yes) YES=1; shift ;;
     --limit) LIMIT="${2:?}"; shift 2 ;;
     --retry-errors) RETRY=1; shift ;;
+    --parallel) PARALLEL=1; shift ;;
     -h|--help) usage ;;
     -*) echo "unknown option $1" >&2; usage ;;
     *) [ -z "$CONFIG" ] || usage; CONFIG="$1"; shift ;;
@@ -55,6 +60,7 @@ if command -v tmux >/dev/null 2>&1; then
     # `|| true`: show-environment fails for a session without LA_RUN_DIR (pipefail + set -e
     # would otherwise exit silently); such a session counts as busy below.
     rd="$(tmux show-environment -t "$s" LA_RUN_DIR 2>/dev/null | sed -n 's/^LA_RUN_DIR=//p' || true)"
+    [ "$PARALLEL" -eq 1 ] && [ "$s" != "$SESSION" ] && continue
     if [ -z "$rd" ] || [ ! -f "$rd/exit_code" ]; then
       echo "refusing: tmux session '$s' is still running a job (run dir: ${rd:-unknown})." >&2
       echo "  check it with: tmux attach -t $s" >&2
@@ -66,6 +72,8 @@ fi
 for pf in "$ROOT"/runs/*/*/pid; do
   [ -f "$pf" ] || continue
   rd="$(dirname "$pf")"
+  # run dirs are named <stamp>_<job>: with --parallel only the same job blocks
+  [ "$PARALLEL" -eq 1 ] && [ "${rd%_"$JOB"}" = "$rd" ] && continue
   if [ ! -f "$rd/exit_code" ] && kill -0 "$(cat "$pf")" 2>/dev/null; then
     echo "refusing: background job pid $(cat "$pf") is still running (run dir: $rd)." >&2
     exit 1
