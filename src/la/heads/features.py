@@ -2,9 +2,9 @@
 
 One training sample (la.train.targets.build_sequence with every block kept) gives one
 record per box block: the sequence rows whose hidden states predict x1, y1, x2, y2, the
-target bins, the unrounded target in bin units, and the box's index in the emission
-order. The caller runs the frozen backbone once over the whole sequence and gathers
-hidden[row:row + 4] for each record.
+target bins, the unrounded target in bin units, the box's index in the emission order and
+its group (the <ref> unit before it). The caller runs the frozen backbone once over the
+whole sequence and gathers hidden[row:row + 4] for each record.
 """
 from __future__ import annotations
 
@@ -15,20 +15,33 @@ from la import tokens as T
 from la.schemas import DatasetSample
 from la.train.targets import TrainSequence, to_bins
 
+# Version of the scripts/c3_extract.py shard layout and meta.json; c3_train refuses others.
+SHARD_FORMAT = "la.c3_shards/2"
+
 
 @dataclass(frozen=True)
 class BoxBlock:
     row: int                                   # sequence index of the x1 row (block start + 1)
     bins: tuple[int, int, int, int]
     k: int                                     # position in the sample's box emission order
+    group: int = -1                            # index of the <ref> unit before the box (-1: none)
 
 
 def box_blocks(seq: TrainSequence) -> list[BoxBlock]:
-    """Box blocks of `seq` in emission order. Every box unit must have its block (max_blocks=-1)."""
+    """Box blocks of `seq` in emission order. Every box unit must have its block (max_blocks=-1).
+
+    group counts <ref> units: the category for detection/layout, the line's transcription
+    for OCR. A ref block opens a new unit when it starts with <ref> or follows a non-ref
+    block; other ref blocks are continuation chunks of a long unit (block_candidates).
+    """
     if seq.block_kinds is None:
         raise ValueError("sequence has no block kinds")
     out: list[BoxBlock] = []
+    group, prev = -1, None
     for start, kind in zip(seq.block_starts, seq.block_kinds):
+        if kind == "ref" and (seq.targets[start] == T.REF_START or prev != "ref"):
+            group += 1
+        prev = kind
         if kind != "box":
             continue
         tg = seq.targets[start:start + T.BLOCK_SIZE]
@@ -36,7 +49,7 @@ def box_blocks(seq: TrainSequence) -> list[BoxBlock]:
                 or not all(T.is_coord(t) for t in tg[1:5]):
             raise ValueError(f"block at {start} is not <box> 4 coords </box>: {tg}")
         bins = tuple(T.coord_to_bin(t) for t in tg[1:5])
-        out.append(BoxBlock(row=start + 1, bins=bins, k=len(out)))  # type: ignore[arg-type]
+        out.append(BoxBlock(row=start + 1, bins=bins, k=len(out), group=group))  # type: ignore[arg-type]
     return out
 
 
@@ -82,6 +95,11 @@ class SampleBoxes:
     sample_id: str
     blocks: list[BoxBlock]
     cont: list[tuple[float, float, float, float]]   # per block, same order
+
+    @property
+    def groups(self) -> list[int]:
+        """Per block, same order: la.heads.metrics.remaining_boxes needs it to score."""
+        return [b.group for b in self.blocks]
 
 
 def sample_boxes(sample: DatasetSample, seq: TrainSequence,

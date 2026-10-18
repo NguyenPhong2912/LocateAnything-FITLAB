@@ -818,7 +818,8 @@ def _train_seed(cfg: TrainConfig, run_dir: str, seed: int, data: _Data) -> dict:
     mdl = _Model(cfg, seed)
     builder = _builder(cfg, mdl.handle)
     from la.train.distill import wrap_builder
-    train_builder = wrap_builder(t.distill, builder, log=_log)   # C2 pseudo targets; held-out stays GT
+    train_builder = wrap_builder(t.distill, builder, log=_log,   # C2 pseudo targets; held-out stays GT
+                                 train_pool=data.train_pool, run_dir=run_dir)   # coverage, pinned file
     params = [p for _, p in trainable_parameters(mdl.peft_lm)]
     _log(f"seed {seed}: {sum(p.numel() for p in params) / 1e6:.1f}M trainable params")
     opt = torch.optim.AdamW(params, lr=t.optim.lr, betas=tuple(t.optim.betas), eps=t.optim.eps,
@@ -919,6 +920,8 @@ def _train_seed(cfg: TrainConfig, run_dir: str, seed: int, data: _Data) -> dict:
                                "heldout_metrics": None, "is_best": False, "n_dropped_long": n_dropped,
                                "n_oom_groups": n_oom, "oom_keys": oom_keys,
                                "n_skipped_oom_keys": len(data.train_pool) - len(order)}
+        if hasattr(train_builder, "take_counts"):   # C2: gt / pseudo / dropped_no_pseudo built this epoch
+            rec["distill_counts"] = train_builder.take_counts()
         monitor_val: Optional[float] = None
         evaluated = False
         if (epoch + 1) % t.eval.loss_every_epochs == 0:

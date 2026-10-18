@@ -117,12 +117,11 @@ class CoordHead(nn.Module):
         base = self.base_logits(h)
         prev = torch.full((B, N_SLOTS), START, dtype=torch.long, device=h.device)
         bins = torch.zeros((B, N_SLOTS), dtype=torch.long, device=h.device)
-        grid = torch.arange(T.N_BINS, device=h.device)
         for j in range(N_SLOTS):
             u = self.encode(h[:, :j + 1], prev[:, :j + 1])
             logits = base[:, j] + self.delta(u[:, j])
             if ordered and j >= 2:
-                logits = logits.masked_fill(grid.unsqueeze(0) < bins[:, j - 2:j - 1], float("-inf"))
+                logits = mask_below(logits, bins[:, j - 2])
             bins[:, j] = sample_bins(logits, temperature, top_p, generator)
             if j + 1 < N_SLOTS:
                 prev[:, j + 1] = bins[:, j]
@@ -148,11 +147,33 @@ def sample_bins(logits: torch.Tensor, temperature: float, top_p: float,
     return torch.multinomial(probs, 1, generator=generator).squeeze(-1)
 
 
+def mask_below(logits: torch.Tensor, lower: torch.Tensor) -> torch.Tensor:
+    """-inf on every bin < lower (per row). With lower = x1 (y1) for the x2 (y2) slot, the
+    box is never inverted. logits [B, V], lower [B]."""
+    grid = torch.arange(logits.shape[-1], device=logits.device)
+    return logits.masked_fill(grid.unsqueeze(0) < lower.unsqueeze(-1), float("-inf"))
+
+
 def independent_decode(base_logits: torch.Tensor, temperature: float = 0.0, top_p: float = 1.0,
                        generator: Optional[torch.Generator] = None) -> torch.Tensor:
     """Stock-fast proxy: each slot from its own marginal. base_logits [B, 4, V] -> bins [B, 4]."""
     B, S, V = base_logits.shape
     return sample_bins(base_logits.reshape(B * S, V), temperature, top_p, generator).view(B, S)
+
+
+def ordered_independent_decode(base_logits: torch.Tensor, temperature: float = 0.0,
+                               top_p: float = 1.0, generator: Optional[torch.Generator] = None
+                               ) -> torch.Tensor:
+    """The stock marginals under the same x2 >= x1, y2 >= y1 rule as decode(ordered=True):
+    the matched baseline that keeps the training-free ordering gain out of the head's credit.
+    base_logits [B, 4, V] -> bins [B, 4]."""
+    bins = torch.zeros(base_logits.shape[:2], dtype=torch.long, device=base_logits.device)
+    for j in range(N_SLOTS):
+        logits = base_logits[:, j]
+        if j >= 2:
+            logits = mask_below(logits, bins[:, j - 2])
+        bins[:, j] = sample_bins(logits, temperature, top_p, generator)
+    return bins
 
 
 def coord_weight_from_model(handle) -> torch.Tensor:
