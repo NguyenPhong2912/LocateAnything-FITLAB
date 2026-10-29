@@ -311,7 +311,20 @@ def load_official(name: str, root: Optional[str] = None) -> list[DatasetSample]:
     raise ValueError(f"no official train source for {name!r}")
 
 
+def pixel_dup_keys(name: str, path: Optional[str] = None) -> set[str]:
+    """Official keys whose image equals a Rex eval image under another name (re-encoded, so
+    neither the stem nor the byte hash catches them); committed in configs/splits."""
+    if path is None:
+        from la.data.registry import configs_dir
+        path = str(configs_dir() / "splits" / "eval_pixel_dups.json")
+    if not os.path.exists(path):
+        return set()
+    with open(path, encoding="utf-8") as fh:
+        return set(json.load(fh).get(name, []))
+
+
 def eval_overlap_keys(name: str, rex_ids: Iterable[str]) -> set[str]:
     """Keys that identify Rex eval images in the official namespace, to drop leaks:
-    file stem for SROIE/HierText/COCO, page sha256 for DocLayNet (Rex names pages by it)."""
-    return {os.path.splitext(os.path.basename(i))[0] for i in rex_ids}
+    file stem for SROIE/HierText/COCO, page sha256 for DocLayNet (Rex names pages by it),
+    plus the known pixel duplicates (`pixel_dup_keys`)."""
+    return {os.path.splitext(os.path.basename(i))[0] for i in rex_ids} | pixel_dup_keys(name)

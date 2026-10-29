@@ -429,6 +429,16 @@ def load_checkpoint(path: str, peft_lm: Any, optimizer: Any = None, scaler: Any 
     return state
 
 
+def _rm_dir(d: str) -> None:
+    """Remove d for sure: on the sshfs project mount rmtree can silently leave an emptied dir
+    behind while a file in it is still open or mmapped, so move it aside first."""
+    if not os.path.lexists(d):
+        return
+    trash = f"{d}.trash.{os.getpid()}.{time.monotonic_ns()}"
+    os.replace(d, trash)
+    shutil.rmtree(trash, ignore_errors=True)
+
+
 def save_best(seed_dir: str, peft_lm: Any, epoch: int, monitor: Optional[float]) -> str:
     from la.train.lora import save_adapter
     d = os.path.join(seed_dir, "best")
@@ -437,7 +447,7 @@ def save_best(seed_dir: str, peft_lm: Any, epoch: int, monitor: Optional[float])
     save_adapter(peft_lm, tmp, dtype="float32")
     with open(os.path.join(tmp, "best.json"), "w") as f:
         json.dump({"epoch": epoch, "monitor": monitor}, f)
-    shutil.rmtree(d, ignore_errors=True)
+    _rm_dir(d)
     os.replace(tmp, d)
     return d
 
@@ -779,7 +789,7 @@ def _reconcile_best(ckpt_dir: str, stopper: EarlyStopper) -> None:
     want = stopper.best_epoch
     if have == want and (want is None or os.path.isdir(best)):
         return
-    shutil.rmtree(best, ignore_errors=True)
+    _rm_dir(best)
     if want is None:
         return
     src = _epoch_dir(ckpt_dir, want)
@@ -963,7 +973,7 @@ def _train_seed(cfg: TrainConfig, run_dir: str, seed: int, data: _Data) -> dict:
     if adapter_is_last:                      # keep_best off, or no eval ever improved
         best_src = save_best(ckpt_dir, mdl.peft_lm, epoch, None)
     best_out = os.path.join(seed_run, "best_adapter")
-    shutil.rmtree(best_out, ignore_errors=True)
+    _rm_dir(best_out)
     export_adapter_fp16(best_src, best_out)
     result = {"seed": seed,
               "best_epoch": epoch if adapter_is_last else stopper.best_epoch,

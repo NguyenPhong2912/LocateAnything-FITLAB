@@ -1,0 +1,219 @@
+#!/usr/bin/env bash
+# C2 chain without tmux (the coder container has none):
+#   0. wait until the C3 chain is finished (no run_c3_chain.sh / c3_extract / c3_train process)
+#   1. pseudo labels: scripts/c2_pseudolabel.py --config configs/c2_ocr.yaml (resumes)
+#   2. sanity gate of c2_ocr (--sanity-only)
+#   3. smoke of c2_ocr (--smoke): measures the real training peak VRAM; the arms then wait for
+#      that + VRAM_MARGIN_GB instead of the 14 GB guess (unless NEED_GB_TRAIN is set)
+#   4. eval smoke: the smoke adapter exported like a best adapter, evaluated through the same
+#      launcher/config path as the real evals on 1 image per dataset (adapter must be applied in
+#      every pred, no error lines), so a broken eval step shows up now, not after ~6 h of training
+#   5. per seed (0, 1, 2): c2_ocr (pseudo targets) and c2_ocr_gt (GT control), one run dir per
+#      arm and seed (config seeds: [s]), then both best adapters evaluated on the bal subsets
+#      (configs/c2_eval_bal.yaml, pairs with p1_bal), so each seed gives a paired C2 result
+# Lessons of 2026-10-30 (memory: locateanything-lessons): only VRAM shortage / OOM is retried, any
+# other failure stops the chain at once with FAILED in $STATE_DIR/STATUS (a deterministic bug used
+# to be retried 20x, ~3 h); every step is exercised end to end before the long runs.
+# Training checkpoints go to $SHARED/cache/c2/ckpt (NFS) instead of /var/tmp, which does not
+# survive a container reset. Re-running this script resumes: finished steps are skipped (pseudo
+# .done marker, run dir exit_code 0) and an unfinished arm continues from its checkpoints.
+#   setsid nohup bash scripts/run_c2_chain.sh > runs/$(hostname)/c2_chain_$(date +%m%d_%H%M).log 2>&1 < /dev/null &
+#   DRY=1 bash scripts/run_c2_chain.sh     # print the steps only
+#   bash scripts/c2_status.sh              # one-screen progress
+# Env: NEED_GB_PSEUDO (10), NEED_GB_SANITY (10), NEED_GB_SMOKE (13), NEED_GB_TRAIN (from smoke), VRAM_MARGIN_GB (1.5),
+#      NEED_GB_EVAL (11), MAX_TRIES per step (20), ARMS ("c2_ocr c2_ocr_gt"), SEEDS ("0 1 2").
+set -uo pipefail
+cd "$(dirname "$0")/.."
+export LA_VENV="${LA_VENV:-$PWD/.venv312}"
+source env/fitlab.env
+export TMPDIR="${TMPDIR:-$PWD/runs/tmp}"; mkdir -p "$TMPDIR"
+export PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True
+MAX_TRIES=${MAX_TRIES:-20}
+ARMS=${ARMS:-"c2_ocr c2_ocr_gt"}
+SEEDS=${SEEDS:-"0 1 2"}
+CKPT_DIR=$SHARED/cache/c2/ckpt
+STATE_DIR=$SHARED/cache/c2/chain_state; mkdir -p "$STATE_DIR" "$CKPT_DIR"
+STATUS=$STATE_DIR/STATUS
+LAST_LOG=""            # log of the step's current attempt, read to tell VRAM shortage from bugs
+
+log() { echo "[c2chain $(date '+%F %T')] $*"; }
+status() { log "$*"; [ -n "${DRY:-}" ] || echo "$(date '+%F %T') $*" > "$STATUS"; }
+fail() { status "FAILED: $*"; exit 1; }
+
+free_gb() { nvidia-smi --query-gpu=memory.free --format=csv,noheader,nounits | head -1 | awk '{print $1/1024}'; }
+lt() { awk -v a="$1" -v b="$2" 'BEGIN{exit !(a < b)}'; }
+
+wait_vram() {
+  local need=$1 n=0
+  while lt "$(free_gb)" "$need"; do
+    [ $((n % 20)) -eq 0 ] && log "waiting for ${need} GB free (now $(free_gb) GB)"
+    n=$((n + 1)); sleep 30
+  done
+}
+
+# exit 3 = the job's own VRAM wait gave up; NO_VRAM / CUDA OOM in the attempt's log = the shared
+# GPU filled up under us. Both are worth waiting for; anything else is a bug.
+retryable() {
+  local rc=$1
+  [ "$rc" -eq 3 ] && return 0
+  [ -n "$LAST_LOG" ] && [ -f "$LAST_LOG" ] && \
+    tail -n 300 "$LAST_LOG" | grep -qE "NO_VRAM|OutOfMemoryError|CUDA out of memory" && return 0
+  return 1
+}
+
+step() {  # step NAME NEED_GB CMD...
+  local name=$1 need=$2; shift 2
+  if [ -n "${DRY:-}" ]; then log "DRY $name (need ${need} GB): $*"; return 0; fi
+  for try in $(seq 1 "$MAX_TRIES"); do
+    status "$name: waiting for ${need} GB (try $try/$MAX_TRIES)"
+    wait_vram "$need"
+    status "$name: running (try $try/$MAX_TRIES, free $(free_gb) GB)"
+    LAST_LOG=""
+    "$@"; local rc=$?
+    log "$name: exit $rc"
+    [ $rc -eq 0 ] && return 0
+    retryable "$rc" || fail "$name exit $rc (not a VRAM problem; log: ${LAST_LOG:-?})"
+    log "$name: VRAM shortage, retry in 10 min"
+    sleep 600
+  done
+  fail "$name: $MAX_TRIES tries without enough VRAM"
+}
+
+# Run dir of an arm: created once, remembered in $STATE_DIR/<job><suffix>.run_dir; its config.yaml
+# is the repo config with the checkpoint dir moved to NFS and min_free_vram_gb = NEED_GB.
+arm_run_dir() {  # arm_run_dir JOB SUFFIX SEED NEED_GB
+  local job=$1 suffix=$2 seed=$3 need=$4 f="$STATE_DIR/$1$2.run_dir" rd
+  if [ -f "$f" ] && [ -d "$(cat "$f")" ]; then rd="$(cat "$f")"; else
+    rd="$(python -m la.runner.rundir create --job "${job}${suffix}")" || return 1
+    sed "s#dir: \"/var/tmp/\${USER}/la/ckpt\"#dir: \"$CKPT_DIR\"#" "configs/$job.yaml" > "$rd/config.yaml"
+    grep -q "$CKPT_DIR" "$rd/config.yaml" || { echo "checkpoint dir not rewritten in $rd/config.yaml" >&2; return 1; }
+    if [ -n "$seed" ]; then
+      sed -i "s/^  seeds: \[0, 1, 2\]/  seeds: [$seed]/" "$rd/config.yaml"
+      grep -q "^  seeds: \[$seed\]" "$rd/config.yaml" || { echo "seeds not rewritten in $rd/config.yaml" >&2; return 1; }
+    fi
+    nvidia-smi > "$rd/nvidia_smi_start.txt" 2>&1
+    echo "$rd" > "$f"
+  fi
+  # train.py rewrites config.yaml resolved (min_free_vram_gb: 14.0 or a previous value)
+  sed -i -E "s/min_free_vram_gb: [0-9.]+/min_free_vram_gb: $need/" "$rd/config.yaml"
+  grep -q "min_free_vram_gb: $need" "$rd/config.yaml" || { echo "min_free_vram_gb not rewritten in $rd/config.yaml" >&2; return 1; }
+  echo "$rd"
+}
+
+train_arm() {  # train_arm JOB --sanity-only|--smoke|SEED NEED_GB
+  local job=$1 arg=$2 need=$3 mode="" suffix="" seed="" rd
+  case "$arg" in
+    --sanity-only) mode=$arg; suffix="_sanity" ;;
+    --smoke) mode=$arg; suffix="_smoke" ;;
+    *) seed=$arg; suffix="_s$seed" ;;
+  esac
+  rd="$(arm_run_dir "$job" "$suffix" "$seed" "$need")" || return 1
+  LAST_LOG="$rd/log.txt"
+  if [ "$(cat "$rd/exit_code" 2>/dev/null)" = "0" ]; then log "$job$suffix: already done ($rd)"; return 0; fi
+  rm -f "$rd/exit_code"
+  log "$job$suffix: run dir $rd"
+  python scripts/train.py --run-dir "$rd" $mode 2>&1 | tee -a "$rd/log.txt"
+  local rc=${PIPESTATUS[0]}
+  echo "$rc" > "$rd/exit_code"
+  return "$rc"
+}
+
+# Training VRAM from the smoke: max peak over its lengths (2048, 8192 >= max_seq_len) + margin
+# for the CUDA context and fragmentation, rounded up to 0.5 GB.
+smoke_need_gb() {
+  local rd; rd="$(cat "$STATE_DIR/c2_ocr_smoke.run_dir")" || return 1
+  python - "$rd/train/smoke.json" "${VRAM_MARGIN_GB:-1.5}" <<'EOF'
+import json, math, sys
+d = json.load(open(sys.argv[1]))
+peak = max(v["peak_mb_max"] for v in d["by_length"].values()) / 1024
+print(math.ceil((peak + float(sys.argv[2])) * 2) / 2)
+EOF
+}
+
+# Eval of one adapter on bal through run_eval.sh --resume: own run dir (remembered in
+# $STATE_DIR/<key>.run_dir), config.yaml = c2_eval_bal.yaml with P4_RUN_DIR/SEED filled in plus
+# optional sed EXTRA edits; waits for exit_code. eval_arm is the real eval of an arm and seed.
+eval_run() {  # eval_run KEY JOBNAME P4_RUN_DIR SEED NEED_GB [SED_EXPR...]
+  local key=$1 jobname=$2 trd=$3 seed=$4 need=$5 f="$STATE_DIR/$1.run_dir" rd; shift 5
+  [ -d "$trd/train/seed$seed/best_adapter" ] || { echo "no best_adapter in $trd/train/seed$seed" >&2; return 1; }
+  if [ -f "$f" ] && [ -d "$(cat "$f")" ]; then rd="$(cat "$f")"; else
+    rd="$(python -m la.runner.rundir create --job "$jobname")" || return 1
+    sed -e "s#\${P4_RUN_DIR}#$trd#" -e "s#\${SEED}#$seed#" \
+        -e "s/min_free_vram_gb: [0-9.]*/min_free_vram_gb: $need/" configs/c2_eval_bal.yaml > "$rd/config.yaml"
+    for e in "$@"; do sed -i -e "$e" "$rd/config.yaml"; done
+    echo "$rd" > "$f"
+  fi
+  LAST_LOG="$rd/log.txt"
+  if [ "$(cat "$rd/exit_code" 2>/dev/null)" = "0" ]; then log "$key: already done ($rd)"; return 0; fi
+  log "$key: run dir $rd"
+  bash scripts/run_eval.sh "$rd/config.yaml" --resume "$rd" --yes > "$rd/launcher.out" 2>&1 \
+    || { cat "$rd/launcher.out"; return 1; }
+  sleep 30
+  while [ ! -f "$rd/exit_code" ]; do sleep 60; done
+  return "$(cat "$rd/exit_code")"
+}
+
+eval_arm() {  # eval_arm JOB SEED
+  local trd; trd="$(cat "$STATE_DIR/$1_s$2.run_dir")" || return 1
+  eval_run "eval_$1_s$2" "c2_eval_bal_$1_s$2" "$trd" "$2" "${NEED_GB_EVAL:-11}"
+}
+
+# Eval smoke: the smoke adapter exported fp16 into <smoke run dir>/train/seed0/best_adapter (the
+# layout eval_arm reads), 1 image per dataset, sampling seed 0 only; then every pred must carry
+# the adapter and no error.
+eval_smoke() {
+  local srd rd; srd="$(cat "$STATE_DIR/c2_ocr_smoke.run_dir")" || return 1
+  [ -d "$srd/train/seed0/best_adapter" ] || python -c "import sys; from la.train.loop import \
+export_adapter_fp16; export_adapter_fp16(sys.argv[1], sys.argv[2])" \
+    "$srd/train/smoke_adapter" "$srd/train/seed0/best_adapter" || return 1
+  eval_run eval_smoke c2_eval_smoke "$srd" 0 "${NEED_GB_EVAL:-11}" \
+    "s/^  limit: null/  limit: 1/" "s/^  seeds: \[0, 1, 2\]/  seeds: [0]/" || return $?
+  rd="$(cat "$STATE_DIR/eval_smoke.run_dir")"
+  python - "$rd/preds.jsonl" <<'EOF'
+import json, sys
+rows = [json.loads(l) for l in open(sys.argv[1])]
+bad = [r for r in rows if r.get("error") is not None or not r.get("adapter")]
+print(f"eval smoke: {len(rows)} preds, {len(bad)} with an error or without the adapter")
+sys.exit(1 if bad or len(rows) < 5 else 0)
+EOF
+}
+
+# 0. C3 first: one GPU job of ours at a time
+if [ -z "${DRY:-}" ]; then
+  n=0
+  while pgrep -f "run_c3_chain.sh|scripts/c3_extract.py|scripts/c3_train.py" > /dev/null; do
+    [ $((n % 60)) -eq 0 ] && status "waiting for the C3 chain to finish"
+    n=$((n + 1)); sleep 60
+  done
+fi
+
+PSEUDO=$(PYTHONPATH=src python -c "from la.train import loop; \
+print(loop.load_train_config('configs/c2_ocr.yaml').train.distill.pseudo_path)" 2>/dev/null | tail -1)
+log "python $(command -v python), pseudo labels ${PSEUDO:-?}, ckpt $CKPT_DIR, arms: $ARMS"
+
+# 1. pseudo labels
+if [ -n "$PSEUDO" ] && [ -f "$PSEUDO.done" ]; then
+  log "pseudo labels: already done"
+else
+  step pseudo "${NEED_GB_PSEUDO:-10}" python scripts/c2_pseudolabel.py --config configs/c2_ocr.yaml
+fi
+
+# 2-4. sanity gate, smoke (-> training VRAM), eval smoke
+step sanity "${NEED_GB_SANITY:-10}" train_arm c2_ocr --sanity-only "${NEED_GB_SANITY:-10}"   # forward only
+step smoke "${NEED_GB_SMOKE:-13}" train_arm c2_ocr --smoke "${NEED_GB_SMOKE:-13}"
+if [ -n "${DRY:-}" ]; then NEED_TRAIN=${NEED_GB_TRAIN:-13}; else
+  NEED_TRAIN=${NEED_GB_TRAIN:-$(smoke_need_gb)} || fail "smoke.json without peak_mb_max"
+fi
+log "training needs ${NEED_TRAIN} GB free (smoke peak + ${VRAM_MARGIN_GB:-1.5} GB margin)"
+step eval_smoke "${NEED_GB_EVAL:-11}" eval_smoke
+
+# 5. the arms, seed by seed
+for seed in $SEEDS; do
+  for job in $ARMS; do
+    step "${job}_s$seed" "$NEED_TRAIN" train_arm "$job" "$seed" "$NEED_TRAIN"
+  done
+  for job in $ARMS; do
+    step "eval_${job}_s$seed" "${NEED_GB_EVAL:-11}" eval_arm "$job" "$seed"
+  done
+done
+status "DONE: all arms and evals finished"

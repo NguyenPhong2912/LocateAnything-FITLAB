@@ -64,6 +64,19 @@ def assert_disjoint(splits: Mapping[str, Sequence[str]], *,
                 raise ValueError(f"id {i!r} of split {seen[i]!r} also in also[{k}]")
 
 
+def drop_content_dups(samples: Sequence[DatasetSample]) -> list[DatasetSample]:
+    """Keep the first sample (by sample_id) of each set with identical image bytes, so the
+    hash partition cannot put two copies in train and heldout (DocLayNet repeats pages)."""
+    seen: set[str] = set()
+    out = []
+    for s in sorted(samples, key=lambda s: s.sample_id):
+        h = image_content_hash(s.image_path)
+        if h not in seen:
+            seen.add(h)
+            out.append(s)
+    return out
+
+
 def assert_content_disjoint(paths: Mapping[str, Sequence[str]]) -> int:
     """Hash every file; raise if identical bytes occur in two different splits.
     Returns the number of files hashed."""
@@ -161,6 +174,13 @@ def make_splits(name: str, source: Source, split_seed: int = 0, heldout_frac: fl
         if dropped:
             log.warning("%s: dropped %d official train images that are in the Rex eval set",
                         name, dropped)
+        if check_content is not False and all(os.path.exists(s.image_path) for s in kept):
+            n_kept = len(kept)
+            kept = drop_content_dups(kept)
+            inputs["dropped_content_dups"] = n_kept - len(kept)
+            if n_kept != len(kept):
+                log.warning("%s: dropped %d official train images with the bytes of another one",
+                            name, n_kept - len(kept))
         pool_paths = {s.sample_id: s.image_path for s in kept}
         train, held = _hash_partition([s.sample_id for s in kept], split_seed, heldout_frac,
                                       max_train)

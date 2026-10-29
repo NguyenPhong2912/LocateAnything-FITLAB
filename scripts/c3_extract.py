@@ -51,12 +51,28 @@ OOM_WAIT_S = 30.0
 
 
 def eval_stems(data_dir: str, name: str) -> set[str]:
-    """File stems of every eval image of `name` (Rex names DocLayNet pages by their sha256)."""
+    """File stems of every eval image of `name` (Rex names DocLayNet pages by their sha256),
+    plus the official keys of known pixel duplicates of eval images."""
+    from la.data.official import pixel_dup_keys
     root = os.path.join(data_dir, name, EVAL_DIRS[name])
     out: set[str] = set()
     for _, _, files in os.walk(root):
         out.update(os.path.splitext(f)[0] for f in files)
-    return out
+    return out | pixel_dup_keys(name)
+
+
+def split_file_ids(name: str) -> Optional[set[str]]:
+    """train + heldout ids of the committed official_train split file (eval leaks and
+    byte-identical copies already dropped), or None when the file is missing. Restricting
+    the pool to them keeps duplicate DocLayNet pages out of both sides of our own split."""
+    from la.data.splits import read_splits_file
+    try:
+        doc = read_splits_file(name, "official_train", 0)
+    except FileNotFoundError:
+        print(f"WARNING: no official_train split file for {name}; duplicate images are not "
+              f"dropped (scripts/build_subsets.py --splits official_train)", file=sys.stderr)
+        return None
+    return set(doc["splits"]["train"]) | set(doc["splits"]["heldout"])
 
 
 def in_heldout(sample_id: str, split_seed: int, frac: float) -> bool:
@@ -315,8 +331,10 @@ def main() -> int:
 
     for name in args.datasets:
         leaks = eval_stems(data_dir(), name)
+        allowed = split_file_ids(name)
         pool = [s for s in load_official(name)
                 if official_key(s.sample_id) not in leaks
+                and (allowed is None or s.sample_id in allowed)
                 and in_heldout(s.sample_id, args.split_seed, args.heldout_frac) == (args.split == "heldout")]
         pool.sort(key=lambda s: hashlib.sha256(f"{args.seed}:{s.sample_id}".encode()).hexdigest())
         c = counts[name]

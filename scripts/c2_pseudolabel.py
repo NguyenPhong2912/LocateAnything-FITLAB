@@ -73,13 +73,15 @@ def pool_from_config(cfg) -> dict[str, list]:
 
 def pool_from_official(names: list[str], per_dataset: int | None, seed: int) -> dict[str, list]:
     sys.path.insert(0, str(ROOT / "scripts"))
-    from c3_extract import eval_stems                   # same leak rule as C3
+    from c3_extract import eval_stems, split_file_ids   # same leak rule as C3
     from la.data.official import load_official, official_key
     from la.data.registry import data_dir
     by: dict[str, list] = {}
     for name in names:
         leaks = eval_stems(data_dir(), name)
-        pool = [s for s in load_official(name) if official_key(s.sample_id) not in leaks]
+        allowed = split_file_ids(name)
+        pool = [s for s in load_official(name) if official_key(s.sample_id) not in leaks
+                and (allowed is None or s.sample_id in allowed)]
         pool.sort(key=lambda s: hashlib.sha256(f"{seed}:{s.sample_id}".encode()).hexdigest())
         by[name] = pool[:per_dataset] if per_dataset else pool
     return by

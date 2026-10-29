@@ -24,7 +24,7 @@ from la.schemas import GenParams, Mode
 MODES: tuple[str, ...] = ("fast", "hybrid", "slow")
 PHASES: tuple[str, ...] = ("P0", "P1", "P2", "P3", "P4")
 DTYPES: tuple[str, ...] = ("float16", "float32")
-SUBSET_TIERS: tuple[str, ...] = ("mini", "dev", "full", "heldout", "test", "train")
+SUBSET_TIERS: tuple[str, ...] = ("mini", "bal", "dev", "full", "heldout", "test", "train")
 PROMPT_STYLES: tuple[str, ...] = ("eval_code", "readme")
 ORDERS: tuple[str, ...] = ("sample_major", "run_major")
 LOOPS: tuple[str, ...] = ("stock", "instrumented")
@@ -78,6 +78,8 @@ class DataCfg:
 class GenerationCfg:
     modes: tuple[str, ...] = MODES
     seeds: tuple[int, ...] = (0, 1, 2, 3, 4)
+    # per-mode sampling seeds replacing `seeds` for that mode, e.g. {slow: []} = slow greedy only
+    mode_seeds: dict[str, tuple[int, ...]] = field(default_factory=dict)
     greedy: bool = True
     passes: int = 1
     greedy_passes: int = 1
@@ -323,6 +325,13 @@ def _resolve_and_validate(cfg: EvalConfig) -> None:
         raise ValueError("generation.seeds: duplicates")
     if any(s < 0 for s in g.seeds):
         raise ValueError("generation.seeds: must be >= 0")
+    for mode, seeds in g.mode_seeds.items():
+        if mode not in g.modes:
+            raise ValueError(f"generation.mode_seeds.{mode}: not in generation.modes")
+        if len(set(seeds)) != len(seeds) or any(s < 0 for s in seeds):
+            raise ValueError(f"generation.mode_seeds.{mode}: duplicates or negative seeds")
+        if not seeds and not g.greedy:
+            raise ValueError(f"generation.mode_seeds.{mode}: no seeds and greedy: false gives no runs")
     if g.passes < 1 or g.greedy_passes < 1:
         raise ValueError("generation.passes and greedy_passes must be >= 1")
     if not g.seeds and not g.greedy:
@@ -478,7 +487,7 @@ def expand_runs(cfg: EvalConfig) -> list[RunSpec]:
                         repetition_penalty=g.repetition_penalty,
                         max_new_tokens=g.max_new_tokens, keep_k_avg=g.keep_k_avg)
             base.update(v.generation_overrides)
-            for seed in g.seeds:
+            for seed in g.mode_seeds.get(mode, g.seeds):
                 for p in range(g.passes):
                     runs.append(RunSpec(mode=mode, variant=v.name, seed=seed, greedy=False,
                                         pass_idx=p, gen=GenParams(mode=mode, **base)))

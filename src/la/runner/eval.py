@@ -466,7 +466,7 @@ def _subset_file(name: str, subset: str) -> Optional[str]:
     None for "full" and the P4 split subsets, whose ids live in configs/splits/."""
     if subset.startswith("file:"):
         return subset[5:]
-    if subset not in ("mini", "dev"):
+    if subset not in ("mini", "bal", "dev"):
         return None
     from la.data.registry import subset_file
     try:

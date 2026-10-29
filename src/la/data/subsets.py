@@ -8,12 +8,14 @@ from typing import Mapping, Sequence
 from la.data.rex import n_gt_boxes
 
 # data.md §4.2 / SPEC §7.2. Dense200Point reuses the Dense200 files (same images).
+# bal: 50 images per dataset, stratified like the other tiers (so bal ⊂ dev). Replaces
+# `dev` + `data.limit: 50`, whose rows[:50] keeps only the sparsest strata (2026-10-29).
 SUBSET_SIZES: dict[str, dict[str, int]] = {
-    "SROIE": {"mini": 20, "dev": 60},
-    "HierText": {"mini": 30, "dev": 100},
-    "DocLayNet": {"mini": 40, "dev": 150},
-    "Dense200": {"mini": 20, "dev": 50},
-    "COCO": {"mini": 50, "dev": 200},
+    "SROIE": {"mini": 20, "bal": 50, "dev": 60},
+    "HierText": {"mini": 30, "bal": 50, "dev": 100},
+    "DocLayNet": {"mini": 40, "bal": 50, "dev": 150},
+    "Dense200": {"mini": 20, "bal": 50, "dev": 50},
+    "COCO": {"mini": 50, "bal": 50, "dev": 200},
 }
 SUBSET_ALIAS: dict[str, str] = {"Dense200Point": "Dense200"}
 

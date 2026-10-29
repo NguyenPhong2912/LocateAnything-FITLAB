@@ -115,13 +115,13 @@ def _resolve_path(p: str) -> Path:
 def resolve_subset(name: str, subset: str) -> tuple[Optional[list[str]], str]:
     """(ids in subset order or None for "full", split label for DatasetSample.split).
 
-    subset: "full" | "mini" | "dev" | "train" | "heldout" | "test" | "file:<path>" |
+    subset: "full" | "mini" | "bal" | "dev" | "train" | "heldout" | "test" | "file:<path>" |
     "split:<source>:<split>[:<seed>]". Bare "train"/"heldout"/"test" mean the
     rex_internal splits with split_seed 0.
     """
     if subset == "full":
         return None, "full"
-    if subset in ("mini", "dev"):
+    if subset in ("mini", "bal", "dev"):
         return read_subset_file(subset_file(name, subset))[0], subset
     if subset.startswith("file:"):
         return read_subset_file(_resolve_path(subset[5:]))[0], "full"

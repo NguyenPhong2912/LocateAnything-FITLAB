@@ -72,7 +72,7 @@ def check(name: str, split_content: bool) -> dict:
     base_jsonl = registry.get_info(base).jsonl
     base_sha = sha if base == name else (file_sha256(base_jsonl)
                                          if os.path.exists(base_jsonl) else None)
-    for tier in ("mini", "dev"):
+    for tier in ("mini", "bal", "dev"):
         try:
             f = registry.subset_file(name, tier)
         except FileNotFoundError:
