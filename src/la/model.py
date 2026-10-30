@@ -10,7 +10,7 @@ import io
 import random
 import time
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any, Literal, Optional, Protocol
+from typing import TYPE_CHECKING, Any, Callable, Literal, Optional, Protocol
 
 from la.history import stats_from_history
 from la.parse import parse_answer
@@ -79,18 +79,21 @@ class Decoder(Protocol):
 def load_model(model_dir: str, dtype: str = "float16", patches: Optional[TuringPatches] = None,
                in_token_limit: Optional[int] = None, adapter_dir: Optional[str] = None,
                device: str = "cuda", gpu_budget_gb: Optional[float] = None,
-               offload_reserve_gb: float = 2.0) -> ModelHandle:
+               offload_reserve_gb: float = 2.0,
+               before_place: Optional[Callable[[], None]] = None) -> ModelHandle:
     """Load for inference. dtype is "float16" or "float32"; anything else (bf16 included)
     raises ValueError before torch is touched.
 
     gpu_budget_gb: if set, offload decoder layers to pinned CPU memory so the model fits this
-    budget on the shared GPU (la.offload; same numerics, slower)."""
+    budget on the shared GPU (la.offload; same numerics, slower).
+    before_place: called with the weights loaded in RAM, right before they move to the device."""
     if dtype not in ("float16", "float32"):
         raise ValueError(f"dtype must be 'float16' or 'float32', got {dtype!r} "
                          f"(bfloat16 is never used on Turing)")
     from la.turing import _load
     return _load(model_dir, dtype, device, patches, in_token_limit, adapter_dir,
-                 gpu_budget_gb=gpu_budget_gb, offload_reserve_gb=offload_reserve_gb)
+                 gpu_budget_gb=gpu_budget_gb, offload_reserve_gb=offload_reserve_gb,
+                 before_place=before_place)
 
 
 # --- inputs ---------------------------------------------------------------------------------------

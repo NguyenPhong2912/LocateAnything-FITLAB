@@ -15,7 +15,7 @@ import importlib.util
 import sys
 import types
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any, Iterator, Optional
+from typing import TYPE_CHECKING, Any, Callable, Iterator, Optional
 
 from la.tokens import BLOCK_SIZE
 
@@ -94,7 +94,8 @@ def load_turing(model_dir: str, dtype: Any = None, device: str = "cuda",
 def _load(model_dir: str, dtype: Any, device: str, patches: Optional[TuringPatches],
           in_token_limit: Optional[int], adapter_dir: Optional[str],
           gpu_budget_gb: Optional[float] = None,
-          offload_reserve_gb: float = 2.0) -> "ModelHandle":
+          offload_reserve_gb: float = 2.0,
+          before_place: Optional[Callable[[], None]] = None) -> "ModelHandle":
     from transformers import AutoModel, AutoProcessor, AutoTokenizer
     from la.model import ModelHandle
 
@@ -118,6 +119,8 @@ def _load(model_dir: str, dtype: Any, device: str, patches: Optional[TuringPatch
         attn_implementation="sdpa",      # overrides config.json "_attn_implementation": "magi"
         trust_remote_code=True,
     ).eval()
+    if before_place is not None:
+        before_place()                   # e.g. wait for VRAM with the weights already in RAM
     if gpu_budget_gb is None:
         model = _place(model, device, patches, adapter_dir)
         offload_report = None

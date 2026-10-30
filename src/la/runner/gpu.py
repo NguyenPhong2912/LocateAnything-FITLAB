@@ -159,6 +159,28 @@ def wait_for_free_vram(min_free_gb: float, max_wait_min: float, poll_s: float = 
         sleep(poll_s)
 
 
+def reserve_vram(total_gb: float, log: Callable[[str], None] | None = None) -> float:
+    """Grow this process's CUDA cache to total_gb reserved, so the shared GPU cannot fill up
+    between the model load and the training peak. The block is freed at once but stays in
+    torch's cache (nothing here calls empty_cache) and is reused by later allocations.
+    Returns MB reserved afterwards; 0 without CUDA."""
+    torch = _cuda_torch()
+    if torch is None or total_gb <= 0:
+        return 0.0
+    want = int(total_gb * 2**30) - torch.cuda.memory_reserved()
+    if want > 0:
+        try:
+            block = torch.empty(want, dtype=torch.uint8, device="cuda")
+            del block
+        except torch.cuda.OutOfMemoryError:
+            if log:
+                log(f"[gpu] could not reserve {total_gb:.1f} GB; continuing without the reservation")
+    got = torch.cuda.memory_reserved() / 2**20
+    if log:
+        log(f"[gpu] reserved {got:.0f} MB for this job")
+    return got
+
+
 def reset_peak() -> None:
     torch = _cuda_torch()
     if torch is not None:

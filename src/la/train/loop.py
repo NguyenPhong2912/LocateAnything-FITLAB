@@ -131,6 +131,8 @@ class TrainRuntimeCfg:
     device: str = "cuda"
     min_free_vram_gb: float = 14.0
     wait_free_vram_max_min: float = 60.0
+    vram_poll_s: float = 30.0        # the weights wait in RAM, so a short poll grabs a freed GPU fast
+    reserve_vram_gb: float = 0.0     # >0: reserve this much right after the load (training peak)
 
 
 @dataclass
@@ -230,6 +232,8 @@ def _validate(cfg: TrainConfig) -> None:
         raise ValueError("train.optim.betas must be in [0, 1)")
     if not t.max_grad_norm > 0 or t.mtp_loss_weight < 0:
         raise ValueError("train.max_grad_norm > 0 and train.mtp_loss_weight >= 0")
+    if not cfg.runtime.vram_poll_s > 0 or cfg.runtime.reserve_vram_gb < 0:
+        raise ValueError("runtime: vram_poll_s > 0 and reserve_vram_gb >= 0")
     validate_distill(t.distill)
 
 
@@ -536,17 +540,25 @@ def _load_data(cfg: TrainConfig, smoke: bool = False) -> _Data:
 
 def _load_handle(cfg: TrainConfig) -> Any:
     from la.model import load_model
+    from la.runner.gpu import reserve_vram, wait_for_free_vram
     from la.turing import TuringPatches
-    try:
-        from la.runner.gpu import wait_for_free_vram
-        if cfg.runtime.device.startswith("cuda") and not wait_for_free_vram(
-                cfg.runtime.min_free_vram_gb, cfg.runtime.wait_free_vram_max_min, log=_log):
-            raise RuntimeError(f"NO_VRAM: less than {cfg.runtime.min_free_vram_gb} GB free")
-    except ImportError:
-        pass
+    rt = cfg.runtime
+    on_cuda = rt.device.startswith("cuda")
+
+    # Wait with the weights already in RAM: once the GPU frees up, the move to it takes
+    # seconds instead of the ~90 s NFS load, so the shared GPU has little time to fill up again.
+    def wait_vram() -> None:
+        if on_cuda and not wait_for_free_vram(rt.min_free_vram_gb, rt.wait_free_vram_max_min,
+                                              poll_s=rt.vram_poll_s, log=_log):
+            raise RuntimeError(f"NO_VRAM: less than {rt.min_free_vram_gb} GB free")
+
     patches = TuringPatches.from_any(cfg.model.patches)
-    return load_model(cfg.model.dir, dtype=cfg.model.dtype, patches=patches,
-                      in_token_limit=cfg.model.in_token_limit, device=cfg.runtime.device)
+    handle = load_model(cfg.model.dir, dtype=cfg.model.dtype, patches=patches,
+                        in_token_limit=cfg.model.in_token_limit, device=rt.device,
+                        before_place=wait_vram)
+    if on_cuda and rt.reserve_vram_gb > 0:
+        reserve_vram(rt.reserve_vram_gb, log=_log)
+    return handle
 
 
 def _builder(cfg: TrainConfig, handle: Any) -> Any:

@@ -20,8 +20,10 @@
 #   setsid nohup bash scripts/run_c2_chain.sh > runs/$(hostname)/c2_chain_$(date +%m%d_%H%M).log 2>&1 < /dev/null &
 #   DRY=1 bash scripts/run_c2_chain.sh     # print the steps only
 #   bash scripts/c2_status.sh              # one-screen progress
-# Env: NEED_GB_PSEUDO (10), NEED_GB_SANITY (10), NEED_GB_SMOKE (13), NEED_GB_TRAIN (from smoke), VRAM_MARGIN_GB (1.5),
-#      NEED_GB_EVAL (11), MAX_TRIES per step (20), ARMS ("c2_ocr c2_ocr_gt"), SEEDS ("0 1 2").
+# Env: NEED_GB_PSEUDO (10), NEED_GB_SANITY (10), NEED_GB_SMOKE (12), NEED_GB_TRAIN (from smoke), VRAM_MARGIN_GB (1.5),
+#      NEED_GB_EVAL (11), MAX_TRIES per step (20), ARMS ("c2_ocr c2_ocr_gt"), SEEDS ("0 1 2"),
+#      GRAB (1: training arms preload the weights in RAM and grab the GPU as soon as it frees up),
+#      GRAB_POLL_S (5), GRAB_WAIT_MIN (1440).
 set -uo pipefail
 cd "$(dirname "$0")/.."
 export LA_VENV="${LA_VENV:-$PWD/.venv312}"
@@ -61,9 +63,20 @@ retryable() {
   return 1
 }
 
+step_done() {  # step_done NAME: the step's run dir (state key NAME or c2_ocr_NAME) has exit_code 0
+  local k f
+  for k in "$1" "c2_ocr_$1"; do
+    f="$STATE_DIR/$k.run_dir"
+    [ -f "$f" ] && [ "$(cat "$(cat "$f")/exit_code" 2>/dev/null)" = "0" ] && return 0
+  done
+  return 1
+}
+
 step() {  # step NAME NEED_GB CMD...
   local name=$1 need=$2; shift 2
   if [ -n "${DRY:-}" ]; then log "DRY $name (need ${need} GB): $*"; return 0; fi
+  # a finished step must not wait for VRAM first (it would hold back the next, real job)
+  step_done "$name" && { log "$name: already done"; return 0; }
   for try in $(seq 1 "$MAX_TRIES"); do
     status "$name: waiting for ${need} GB (try $try/$MAX_TRIES)"
     wait_vram "$need"
@@ -97,6 +110,20 @@ arm_run_dir() {  # arm_run_dir JOB SUFFIX SEED NEED_GB
   # train.py rewrites config.yaml resolved (min_free_vram_gb: 14.0 or a previous value)
   sed -i -E "s/min_free_vram_gb: [0-9.]+/min_free_vram_gb: $need/" "$rd/config.yaml"
   grep -q "min_free_vram_gb: $need" "$rd/config.yaml" || { echo "min_free_vram_gb not rewritten in $rd/config.yaml" >&2; return 1; }
+  # Training arms grab the GPU: the job loads the weights into RAM, polls every GRAB_POLL_S for
+  # up to GRAB_WAIT_MIN, moves to the GPU within seconds once it frees up, then reserves the
+  # training peak (need - margin) so nobody else fills the GPU before the first step.
+  if [ -n "$seed" ] && [ "${GRAB:-1}" = "1" ]; then
+    python - "$rd/config.yaml" "${GRAB_POLL_S:-5}" "${GRAB_WAIT_MIN:-1440}" \
+      "$(awk -v n="$need" -v m="${VRAM_MARGIN_GB:-1.5}" 'BEGIN{print n - m}')" <<'EOF' || return 1
+import sys, yaml
+path, poll, wait, reserve = sys.argv[1], float(sys.argv[2]), float(sys.argv[3]), float(sys.argv[4])
+cfg = yaml.safe_load(open(path))
+cfg.setdefault("runtime", {}).update(vram_poll_s=poll, wait_free_vram_max_min=wait,
+                                     reserve_vram_gb=max(reserve, 0.0))
+yaml.safe_dump(cfg, open(path, "w"), sort_keys=False)
+EOF
+  fi
   echo "$rd"
 }
 
@@ -200,7 +227,7 @@ fi
 
 # 2-4. sanity gate, smoke (-> training VRAM), eval smoke
 step sanity "${NEED_GB_SANITY:-10}" train_arm c2_ocr --sanity-only "${NEED_GB_SANITY:-10}"   # forward only
-step smoke "${NEED_GB_SMOKE:-13}" train_arm c2_ocr --smoke "${NEED_GB_SMOKE:-13}"
+step smoke "${NEED_GB_SMOKE:-12}" train_arm c2_ocr --smoke "${NEED_GB_SMOKE:-12}"
 if [ -n "${DRY:-}" ]; then NEED_TRAIN=${NEED_GB_TRAIN:-13}; else
   NEED_TRAIN=${NEED_GB_TRAIN:-$(smoke_need_gb)} || fail "smoke.json without peak_mb_max"
 fi
@@ -210,7 +237,9 @@ step eval_smoke "${NEED_GB_EVAL:-11}" eval_smoke
 # 5. the arms, seed by seed
 for seed in $SEEDS; do
   for job in $ARMS; do
-    step "${job}_s$seed" "$NEED_TRAIN" train_arm "$job" "$seed" "$NEED_TRAIN"
+    # with GRAB the job itself waits (weights preloaded in RAM), so the chain does not wait first
+    step "${job}_s$seed" "$([ "${GRAB:-1}" = "1" ] && echo 0 || echo "$NEED_TRAIN")" \
+      train_arm "$job" "$seed" "$NEED_TRAIN"
   done
   for job in $ARMS; do
     step "eval_${job}_s$seed" "${NEED_GB_EVAL:-11}" eval_arm "$job" "$seed"
