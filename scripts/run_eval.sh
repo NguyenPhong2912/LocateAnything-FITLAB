@@ -75,7 +75,9 @@ for pf in "$ROOT"/runs/*/*/pid; do
   rd="$(dirname "$pf")"
   # run dirs are named <stamp>_<job>: with --parallel only the same job blocks
   [ "$PARALLEL" -eq 1 ] && [ "${rd%_"$JOB"}" = "$rd" ] && continue
-  if [ ! -f "$rd/exit_code" ] && kill -0 "$(cat "$pf")" 2>/dev/null; then
+  # a zombie (Z) is dead: the container has no init to reap a detached launch.sh
+  if [ ! -f "$rd/exit_code" ] && kill -0 "$(cat "$pf")" 2>/dev/null \
+     && [ "$(ps -o stat= -p "$(cat "$pf")" 2>/dev/null | cut -c1)" != "Z" ]; then
     echo "refusing: background job pid $(cat "$pf") is still running (run dir: $rd)." >&2
     exit 1
   fi

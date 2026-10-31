@@ -650,20 +650,29 @@ def main(argv: list[str] | None = None) -> int:
     status, code = "ok", EXIT_OK
     try:
         check_stop()
-        if cfg.runtime.device.startswith("cuda"):
-            ok = gpu.wait_for_free_vram(cfg.runtime.min_free_vram_gb,
-                                        cfg.runtime.wait_free_vram_max_min,
-                                        should_stop=_STOP.is_set)
-            check_stop()
-            if not ok:
-                raise EvalAborted(f"{NO_VRAM} before model load")
+        on_cuda = cfg.runtime.device.startswith("cuda")
+
+        # Wait with the weights already in RAM (adapter merge happens after the move): once the
+        # shared GPU frees up, the move takes seconds instead of the ~90 s NFS load.
+        def wait_vram() -> None:
+            if on_cuda:
+                ok = gpu.wait_for_free_vram(cfg.runtime.min_free_vram_gb,
+                                            cfg.runtime.wait_free_vram_max_min,
+                                            poll_s=cfg.runtime.vram_poll_s,
+                                            should_stop=_STOP.is_set)
+                check_stop()
+                if not ok:
+                    raise EvalAborted(f"{NO_VRAM} before model load")
+
         from la.model import load_model
         from la.turing import TuringPatches
         handle = load_model(cfg.model.dir, dtype=cfg.model.dtype,
                             patches=TuringPatches.from_any(cfg.model.patches),
                             in_token_limit=cfg.model.in_token_limit,
                             adapter_dir=cfg.model.adapter, device=cfg.runtime.device,
-                            gpu_budget_gb=cfg.model.gpu_budget_gb)
+                            gpu_budget_gb=cfg.model.gpu_budget_gb, before_place=wait_vram)
+        if on_cuda and cfg.runtime.reserve_vram_gb > 0:
+            gpu.reserve_vram(cfg.runtime.reserve_vram_gb, log=lambda m: _say(m, err=True))
         check_stop()
         from la.runner.rundir import software_info
         update_meta(run_dir, backend_report=getattr(handle, "backend_report", {}),

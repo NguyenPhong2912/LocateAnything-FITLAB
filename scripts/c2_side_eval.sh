@@ -50,6 +50,7 @@ fi
 restore() {
   cp "$rd/config.resident.yaml" "$rd/config.yaml" && rm -f "$rd/config.resident.yaml"
   if [ "$(cat "$rd/exit_code" 2>/dev/null)" != "0" ]; then rm -f "$rd/exit_code"; fi   # chain resumes it
+  rm -f "$rd/pid"        # else run_eval.sh may see the pid alive (zombie or reused) and refuse
   log "config restored to resident ($rd)"
 }
 

@@ -21,7 +21,7 @@
 #   DRY=1 bash scripts/run_c2_chain.sh     # print the steps only
 #   bash scripts/c2_status.sh              # one-screen progress
 # Env: NEED_GB_PSEUDO (10), NEED_GB_SANITY (10), NEED_GB_SMOKE (12), NEED_GB_TRAIN (from smoke), VRAM_MARGIN_GB (1.5),
-#      NEED_GB_EVAL (11), MAX_TRIES per step (20), ARMS ("c2_ocr c2_ocr_gt"), SEEDS ("0 1 2"),
+#      NEED_GB_EVAL (9.5: resident eval peak 8.5 GB reserved + context), MAX_TRIES per step (20), ARMS ("c2_ocr c2_ocr_gt"), SEEDS ("0 1 2"),
 #      GRAB (1: training arms preload the weights in RAM and grab the GPU as soon as it frees up),
 #      GRAB_POLL_S (5), GRAB_WAIT_MIN (1440).
 set -uo pipefail
@@ -170,6 +170,18 @@ eval_run() {  # eval_run KEY JOBNAME P4_RUN_DIR SEED NEED_GB [SED_EXPR...]
     for e in "$@"; do sed -i -e "$e" "$rd/config.yaml"; done
     echo "$rd" > "$f"
   fi
+  # GRAB (as for the training arms): weights wait in RAM, poll GRAB_POLL_S, reserve NEED_GB so
+  # the per-sample budget check (device free + own reserved) always passes once loaded
+  if [ "${GRAB:-1}" = "1" ] && [ ! -f "$rd/config.resident.yaml" ]; then
+    python - "$rd/config.yaml" "$need" "${GRAB_POLL_S:-5}" "${GRAB_WAIT_MIN:-1440}" <<'EOF2' || return 1
+import sys, yaml
+path, need, poll, wait = sys.argv[1], float(sys.argv[2]), float(sys.argv[3]), float(sys.argv[4])
+cfg = yaml.safe_load(open(path))
+cfg["runtime"].update(min_free_vram_gb=need, vram_poll_s=poll, wait_free_vram_max_min=wait,
+                      reserve_vram_gb=need)
+yaml.safe_dump(cfg, open(path, "w"), sort_keys=False)
+EOF2
+  fi
   LAST_LOG="$rd/log.txt"
   if [ "$(cat "$rd/exit_code" 2>/dev/null)" = "0" ]; then log "$key: already done ($rd)"; return 0; fi
   log "$key: run dir $rd"
@@ -182,7 +194,7 @@ eval_run() {  # eval_run KEY JOBNAME P4_RUN_DIR SEED NEED_GB [SED_EXPR...]
 
 eval_arm() {  # eval_arm JOB SEED
   local trd; trd="$(cat "$STATE_DIR/$1_s$2.run_dir")" || return 1
-  eval_run "eval_$1_s$2" "c2_eval_bal_$1_s$2" "$trd" "$2" "${NEED_GB_EVAL:-11}"
+  eval_run "eval_$1_s$2" "c2_eval_bal_$1_s$2" "$trd" "$2" "${NEED_GB_EVAL:-9.5}"
 }
 
 # Eval smoke: the smoke adapter exported fp16 into <smoke run dir>/train/seed0/best_adapter (the
@@ -242,7 +254,7 @@ for seed in $SEEDS; do
       train_arm "$job" "$seed" "$NEED_TRAIN"
   done
   for job in $ARMS; do
-    step "eval_${job}_s$seed" "${NEED_GB_EVAL:-11}" eval_arm "$job" "$seed"
+    step "eval_${job}_s$seed" "$([ "${GRAB:-1}" = "1" ] && echo 0 || echo "${NEED_GB_EVAL:-9.5}")" eval_arm "$job" "$seed"
   done
 done
 status "DONE: all arms and evals finished"

@@ -120,6 +120,8 @@ class RuntimeCfg:
     order: str = "sample_major"
     min_free_vram_gb: float = 11.0
     wait_free_vram_max_min: float = 60.0
+    vram_poll_s: float = 30.0        # the weights wait in RAM, so a short poll grabs a freed GPU fast
+    reserve_vram_gb: float = 0.0     # >0: reserve this much right after the load (see la.runner.gpu)
     resume: bool = True
     cache_vision: bool = False
     save_history: bool = False
@@ -394,6 +396,8 @@ def _resolve_and_validate(cfg: EvalConfig) -> None:
         raise ValueError("runtime: VRAM wait settings must be >= 0")
     if not math.isfinite(r.min_free_vram_gb):
         raise ValueError("runtime.min_free_vram_gb: must be finite")
+    if not r.vram_poll_s > 0 or r.reserve_vram_gb < 0:
+        raise ValueError("runtime: vram_poll_s > 0 and reserve_vram_gb >= 0")
 
 
 def _known_datasets() -> set[str]:
