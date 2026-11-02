@@ -20,7 +20,7 @@
 #   setsid nohup bash scripts/run_c2_chain.sh > runs/$(hostname)/c2_chain_$(date +%m%d_%H%M).log 2>&1 < /dev/null &
 #   DRY=1 bash scripts/run_c2_chain.sh     # print the steps only
 #   bash scripts/c2_status.sh              # one-screen progress
-# Env: NEED_GB_PSEUDO (10), NEED_GB_SANITY (10), NEED_GB_SMOKE (12), NEED_GB_TRAIN (from smoke), VRAM_MARGIN_GB (1.5),
+# Env: V2_EVAL_BEFORE (c2_ocr_gt_s1; empty = no v2 full eval), NEED_GB_PSEUDO (10), NEED_GB_SANITY (10), NEED_GB_SMOKE (12), NEED_GB_TRAIN (from smoke), VRAM_MARGIN_GB (1.5),
 #      NEED_GB_EVAL (9.5: resident eval peak 8.5 GB reserved + context), MAX_TRIES per step (20), ARMS ("c2_ocr c2_ocr_gt"), SEEDS ("0 1 2"),
 #      GRAB (1: training arms preload the weights in RAM and grab the GPU as soon as it frees up),
 #      GRAB_POLL_S (5), GRAB_WAIT_MIN (1440).
@@ -162,11 +162,14 @@ EOF
 # optional sed EXTRA edits; waits for exit_code. eval_arm is the real eval of an arm and seed.
 eval_run() {  # eval_run KEY JOBNAME P4_RUN_DIR SEED NEED_GB [SED_EXPR...]
   local key=$1 jobname=$2 trd=$3 seed=$4 need=$5 f="$STATE_DIR/$1.run_dir" rd; shift 5
-  [ -d "$trd/train/seed$seed/best_adapter" ] || { echo "no best_adapter in $trd/train/seed$seed" >&2; return 1; }
+  local ad=${ADAPTER_SUB:-best_adapter}  # adapter dir under train/seed<s> (v2: selected_adapter)
+  [ -d "$trd/train/seed$seed/$ad" ] || { echo "no $ad in $trd/train/seed$seed" >&2; return 1; }
   if [ -f "$f" ] && [ -d "$(cat "$f")" ]; then rd="$(cat "$f")"; else
     rd="$(python -m la.runner.rundir create --job "$jobname")" || return 1
     sed -e "s#\${P4_RUN_DIR}#$trd#" -e "s#\${SEED}#$seed#" \
+        -e "s#/best_adapter\$#/$ad#" \
         -e "s/min_free_vram_gb: [0-9.]*/min_free_vram_gb: $need/" configs/c2_eval_bal.yaml > "$rd/config.yaml"
+    grep -q "train/seed$seed/$ad\$" "$rd/config.yaml" || { echo "adapter not set in $rd/config.yaml" >&2; return 1; }
     for e in "$@"; do sed -i -e "$e" "$rd/config.yaml"; done
     echo "$rd" > "$f"
   fi
@@ -190,6 +193,14 @@ EOF2
   sleep 30
   while [ ! -f "$rd/exit_code" ]; do sleep 60; done
   return "$(cat "$rd/exit_code")"
+}
+
+# Full bal eval of the C2 v2 selected adapter (Phong 2026-11-03: inserted before V2_EVAL_BEFORE,
+# default c2_ocr_gt_s1, so v2 is judged on SROIE/HierText/DocLayNet before more v1 seeds run).
+# Run dir of v2 seed S from cache/c2/v2_state/c2_v2_s<S>.run_dir; same runs as eval_arm.
+eval_v2() {  # eval_v2 SEED
+  local trd; trd="$(cat "$SHARED/cache/c2/v2_state/c2_v2_s$1.run_dir")" || return 1
+  ADAPTER_SUB=selected_adapter eval_run "eval_c2_v2_s$1" "c2_eval_bal_c2_v2_s$1" "$trd" "$1" "${NEED_GB_EVAL:-9.5}"
 }
 
 eval_arm() {  # eval_arm JOB SEED
@@ -249,6 +260,9 @@ step eval_smoke "${NEED_GB_EVAL:-11}" eval_smoke
 # 5. the arms, seed by seed
 for seed in $SEEDS; do
   for job in $ARMS; do
+    if [ -n "${V2_EVAL_BEFORE-c2_ocr_gt_s1}" ] && [ "${job}_s$seed" = "${V2_EVAL_BEFORE-c2_ocr_gt_s1}" ]; then
+      step eval_c2_v2_s0 "$([ "${GRAB:-1}" = "1" ] && echo 0 || echo "${NEED_GB_EVAL:-9.5}")" eval_v2 0
+    fi
     # with GRAB the job itself waits (weights preloaded in RAM), so the chain does not wait first
     step "${job}_s$seed" "$([ "${GRAB:-1}" = "1" ] && echo 0 || echo "$NEED_TRAIN")" \
       train_arm "$job" "$seed" "$NEED_TRAIN"
