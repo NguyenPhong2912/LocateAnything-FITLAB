@@ -11,7 +11,7 @@
 #   end. relaunches the v1 chain and its watchdog (they resume where they stopped), also on failure.
 #   setsid nohup bash scripts/run_c2_v2.sh > runs/$(hostname)/c2_v2_$(date +%m%d_%H%M).log 2>&1 < /dev/null &
 # State: cache/c2/v2_state/ (STATUS, <step>.run_dir). Rerunning skips finished steps.
-# Env: WAIT_KEY, NEED_GB_PSEUDO (10), NEED_GB_EVAL (9.5), NEED_GB_TRAIN (v1 smoke peak + VRAM_MARGIN_GB 1.5),
+# Env: WAIT_KEY, N_COCO (30, held-out COCO images for selection), NEED_GB_PSEUDO (10), NEED_GB_EVAL (9.5), NEED_GB_TRAIN (v1 smoke peak + VRAM_MARGIN_GB 1.5),
 #      MAX_TRIES (20), GRAB_POLL_S (5), GRAB_WAIT_MIN (1440), RESUME_V1 (1).
 set -uo pipefail
 cd "$(dirname "$0")/.."
@@ -26,7 +26,9 @@ STATE_DIR=$SHARED/cache/c2/v2_state; mkdir -p "$STATE_DIR"
 STATUS=$STATE_DIR/STATUS
 WAIT_KEY=${WAIT_KEY:-eval_c2_ocr_gt_s0}
 NEED_EVAL=${NEED_GB_EVAL:-9.5}
+N_COCO=${N_COCO:-30}
 LAST_LOG=""
+LOG_OFFSET=0
 
 log() { echo "[c2v2 $(date '+%F %T')] $*"; }
 status() { log "$*"; echo "$(date '+%F %T') $*" > "$STATUS"; }
@@ -45,10 +47,13 @@ resume_v1() {
 }
 fail() { status "FAILED: $*"; resume_v1; exit 1; }
 
-retryable() {  # exit 3 (no VRAM) or an OOM / NO_VRAM in the attempt's log
+mark_log() { LAST_LOG=$1; LOG_OFFSET=$(stat -c%s "$1" 2>/dev/null || echo 0); }
+
+retryable() {  # exit 3 (no VRAM) or an OOM / NO_VRAM in what this attempt appended to its log
   [ "$1" -eq 3 ] && return 0
+  [ "$1" -eq 4 ] && return 1  # c2_select: no epoch passes the guard
   [ -n "$LAST_LOG" ] && [ -f "$LAST_LOG" ] && \
-    tail -n 300 "$LAST_LOG" | grep -qE "NO_VRAM|OutOfMemoryError|CUDA out of memory" && return 0
+    tail -c "+$((LOG_OFFSET + 1))" "$LAST_LOG" | tail -n 300 | grep -qE "NO_VRAM|OutOfMemoryError|CUDA out of memory" && return 0
   return 1
 }
 
@@ -56,7 +61,7 @@ step() {  # step NAME CMD...: retried on VRAM shortage only; returns the command
   local name=$1; shift
   for try in $(seq 1 "$MAX_TRIES"); do
     status "$name: running (try $try/$MAX_TRIES)"
-    LAST_LOG=""
+    LAST_LOG=""; LOG_OFFSET=0
     "$@"; local rc=$?
     log "$name: exit $rc"
     { [ $rc -eq 0 ] || ! retryable "$rc"; } && return "$rc"
@@ -76,7 +81,7 @@ fi
 # G0. pseudo labels + stock selection baseline
 if [ -f cache/c2/pseudo_v2.jsonl.done ]; then log "pseudo_v2: already done"; else
   pseudo() {
-    LAST_LOG="$STATE_DIR/pseudo.log"
+    mark_log "$STATE_DIR/pseudo.log"
     python scripts/c2_pseudolabel.py --config configs/c2_v2.yaml --min-free-vram-gb "${NEED_GB_PSEUDO:-10}" \
       --wait-free-vram-max-min "${GRAB_WAIT_MIN:-1440}" 2>&1 | tee -a "$LAST_LOG"
     return "${PIPESTATUS[0]}"
@@ -84,8 +89,8 @@ if [ -f cache/c2/pseudo_v2.jsonl.done ]; then log "pseudo_v2: already done"; els
   step pseudo pseudo || fail "pseudo labels (log $STATE_DIR/pseudo.log)"
 fi
 select_stock() {
-  LAST_LOG="$STATE_DIR/select_stock.log"
-  python scripts/c2_select.py --config configs/c2_v2.yaml --stock --min-free-vram-gb "$NEED_EVAL" \
+  mark_log "$STATE_DIR/select_stock.log"
+  python scripts/c2_select.py --config configs/c2_v2.yaml --stock --n-coco "$N_COCO" --min-free-vram-gb "$NEED_EVAL" \
     --wait-free-vram-max-min "${GRAB_WAIT_MIN:-1440}" --poll-s "${GRAB_POLL_S:-5}" 2>&1 | tee -a "$LAST_LOG"
   return "${PIPESTATUS[0]}"
 }
@@ -116,7 +121,7 @@ cfg.setdefault("runtime", {}).update(min_free_vram_gb=need, vram_poll_s=poll, wa
 yaml.safe_dump(cfg, open(path, "w"), sort_keys=False)
 EOF
 train() {
-  LAST_LOG="$trd/log.txt"
+  mark_log "$trd/log.txt"
   [ "$(cat "$trd/exit_code" 2>/dev/null)" = "0" ] && { log "c2_v2_s0: already trained ($trd)"; return 0; }
   rm -f "$trd/exit_code"
   log "c2_v2_s0: run dir $trd, needs $NEED_TRAIN GB"
@@ -126,8 +131,8 @@ train() {
 step c2_v2_s0 train || fail "c2_v2_s0 training (log $trd/log.txt)"
 
 select_epochs() {
-  LAST_LOG="$STATE_DIR/select_s0.log"
-  python scripts/c2_select.py --run-dir "$trd" --seed 0 --min-free-vram-gb "$NEED_EVAL" \
+  mark_log "$STATE_DIR/select_s0.log"
+  python scripts/c2_select.py --run-dir "$trd" --seed 0 --n-coco "$N_COCO" --min-free-vram-gb "$NEED_EVAL" \
     --wait-free-vram-max-min "${GRAB_WAIT_MIN:-1440}" --poll-s "${GRAB_POLL_S:-5}" 2>&1 | tee -a "$LAST_LOG"
   return "${PIPESTATUS[0]}"
 }
@@ -157,7 +162,7 @@ EOF
   echo "$erd" > "$f"
 fi
 quick_eval() {
-  LAST_LOG="$erd/log.txt"
+  mark_log "$erd/log.txt"
   [ "$(cat "$erd/exit_code" 2>/dev/null)" = "0" ] && return 0
   rm -f "$erd/exit_code"
   bash scripts/run_eval.sh "$erd/config.yaml" --resume "$erd" --yes > "$erd/launcher.out" 2>&1 \

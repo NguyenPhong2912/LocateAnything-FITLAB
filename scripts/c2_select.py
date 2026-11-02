@@ -152,7 +152,7 @@ def main(argv: list[str] | None = None) -> int:
         fp16 = os.path.join(seed_run, "select", f"epoch{ep}", "adapter")
         if not os.path.exists(os.path.join(fp16, "adapter_config.json")):
             loop.export_adapter_fp16(path, fp16)
-        out = os.path.join(seed_run, "select", f"epoch{ep}", "eval")
+        out = os.path.join(seed_run, "select", f"epoch{ep}", f"eval_n{a.n_coco}")
         if not run_eval(cfg, samples, fp16, f"seed{a.seed}_epoch{ep}", out, a):
             return 3
         res = summarize(out, sb)
