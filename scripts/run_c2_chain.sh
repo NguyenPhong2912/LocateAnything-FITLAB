@@ -20,7 +20,7 @@
 #   setsid nohup bash scripts/run_c2_chain.sh > runs/$(hostname)/c2_chain_$(date +%m%d_%H%M).log 2>&1 < /dev/null &
 #   DRY=1 bash scripts/run_c2_chain.sh     # print the steps only
 #   bash scripts/c2_status.sh              # one-screen progress
-# Env: V2_EVAL_BEFORE (c2_ocr_gt_s1; empty = no v2 full eval), NEED_GB_PSEUDO (10), NEED_GB_SANITY (10), NEED_GB_SMOKE (12), NEED_GB_TRAIN (from smoke), VRAM_MARGIN_GB (1.5),
+# Env: V2_EVAL_BEFORE (c2_ocr_gt_s1; empty = no v2 full eval), V2_SEEDS ("1 2": v2 train+select+eval after the v1 evals of V2_AFTER_SEED=1; empty = none), N_COCO (30), NEED_GB_PSEUDO (10), NEED_GB_SANITY (10), NEED_GB_SMOKE (12), NEED_GB_TRAIN (from smoke), VRAM_MARGIN_GB (1.5),
 #      NEED_GB_EVAL (9.5: resident eval peak 8.5 GB reserved + context), MAX_TRIES per step (20), ARMS ("c2_ocr c2_ocr_gt"), SEEDS ("0 1 2"),
 #      GRAB (1: training arms preload the weights in RAM and grab the GPU as soon as it frees up),
 #      GRAB_POLL_S (5), GRAB_WAIT_MIN (1440).
@@ -203,6 +203,65 @@ eval_v2() {  # eval_v2 SEED
   ADAPTER_SUB=selected_adapter eval_run "eval_c2_v2_s$1" "c2_eval_bal_c2_v2_s$1" "$trd" "$1" "${NEED_GB_EVAL:-9.5}"
 }
 
+# C2 v2 seeds V2_SEEDS (Phong 2026-11-03: "1 2", after the v1 evals of seed V2_AFTER_SEED=1 and
+# before v1 seed 2): per seed train configs/c2_v2.yaml (run dir like scripts/run_c2_v2.sh, state in
+# cache/c2/v2_state), c2_select.py picks the epoch passing the COCO guard, then the full bal eval of
+# selected_adapter (eval_v2). A seed whose epochs all fail the guard (select exit 4) is logged and
+# its eval skipped; the chain goes on.
+V2_STATE=$SHARED/cache/c2/v2_state; mkdir -p "$V2_STATE"
+train_v2() {  # train_v2 SEED NEED_GB
+  local s=$1 need=$2 f="$V2_STATE/c2_v2_s$1.run_dir" rd
+  if [ -f "$f" ] && [ -d "$(cat "$f")" ]; then rd="$(cat "$f")"; else
+    rd="$(python -m la.runner.rundir create --job "c2_v2_s$s")" || return 1
+    sed -e "s#dir: \"/var/tmp/\${USER}/la/ckpt\"#dir: \"$CKPT_DIR\"#" -e "s/^  seeds: \[0, 1, 2\]/  seeds: [$s]/" \
+      configs/c2_v2.yaml > "$rd/config.yaml"
+    grep -q "$CKPT_DIR" "$rd/config.yaml" && grep -q "^  seeds: \[$s\]" "$rd/config.yaml" \
+      || { echo "config rewrite failed in $rd" >&2; return 1; }
+    nvidia-smi > "$rd/nvidia_smi_start.txt" 2>&1
+    echo "$rd" > "$f"
+  fi
+  echo "$rd" > "$STATE_DIR/c2_v2_s$s.run_dir"   # step_done c2_v2_s<s> looks here
+  python - "$rd/config.yaml" "$need" "${GRAB_POLL_S:-5}" "${GRAB_WAIT_MIN:-1440}" "${VRAM_MARGIN_GB:-1.5}" <<'EOF' || return 1
+import sys, yaml
+path, need, poll, wait, margin = sys.argv[1], *map(float, sys.argv[2:])
+cfg = yaml.safe_load(open(path))
+cfg.setdefault("runtime", {}).update(min_free_vram_gb=need, vram_poll_s=poll, wait_free_vram_max_min=wait,
+                                     reserve_vram_gb=max(need - margin, 0.0))
+yaml.safe_dump(cfg, open(path, "w"), sort_keys=False)
+EOF
+  LAST_LOG="$rd/log.txt"
+  if [ "$(cat "$rd/exit_code" 2>/dev/null)" = "0" ]; then log "c2_v2_s$s: already done ($rd)"; return 0; fi
+  rm -f "$rd/exit_code"
+  log "c2_v2_s$s: run dir $rd, needs $need GB"
+  python scripts/train.py --run-dir "$rd" 2>&1 | tee -a "$rd/log.txt"
+  local rc=${PIPESTATUS[0]}
+  echo "$rc" > "$rd/exit_code"
+  return "$rc"
+}
+
+select_v2() {  # select_v2 SEED: 0 also when no epoch passes the guard (then no selected_adapter)
+  local s=$1 trd; trd="$(cat "$V2_STATE/c2_v2_s$1.run_dir")" || return 1
+  if [ -f "$trd/train/seed$s/selection.json" ]; then log "select_v2_s$s: already done"; return 0; fi
+  LAST_LOG="$V2_STATE/select_s$s.$(date +%m%d_%H%M%S).log"
+  python scripts/c2_select.py --run-dir "$trd" --seed "$s" --n-coco "${N_COCO:-30}" \
+    --min-free-vram-gb "${NEED_GB_EVAL:-9.5}" --wait-free-vram-max-min "${GRAB_WAIT_MIN:-1440}" \
+    --poll-s "${GRAB_POLL_S:-5}" 2>&1 | tee "$LAST_LOG"
+  local rc=${PIPESTATUS[0]}
+  [ "$rc" -eq 4 ] && { log "select_v2_s$s: no epoch passes the COCO guard; eval skipped"; return 0; }
+  return "$rc"
+}
+
+run_v2_seed() {  # run_v2_seed SEED
+  local s=$1 g; g=$([ "${GRAB:-1}" = "1" ] && echo 0 || echo "${NEED_GB_EVAL:-9.5}")
+  step "c2_v2_s$s" "$([ "${GRAB:-1}" = "1" ] && echo 0 || echo "$NEED_TRAIN")" train_v2 "$s" "$NEED_TRAIN"
+  step "select_v2_s$s" "$g" select_v2 "$s"
+  if [ -n "${DRY:-}" ] || [ -d "$(cat "$V2_STATE/c2_v2_s$s.run_dir")/train/seed$s/selected_adapter" ]; then
+    step "eval_c2_v2_s$s" "$g" eval_v2 "$s"
+  else
+    log "eval_c2_v2_s$s: skipped (no selected_adapter)"
+  fi
+}
+
 eval_arm() {  # eval_arm JOB SEED
   local trd; trd="$(cat "$STATE_DIR/$1_s$2.run_dir")" || return 1
   eval_run "eval_$1_s$2" "c2_eval_bal_$1_s$2" "$trd" "$2" "${NEED_GB_EVAL:-9.5}"
@@ -270,5 +329,8 @@ for seed in $SEEDS; do
   for job in $ARMS; do
     step "eval_${job}_s$seed" "$([ "${GRAB:-1}" = "1" ] && echo 0 || echo "${NEED_GB_EVAL:-9.5}")" eval_arm "$job" "$seed"
   done
+  if [ "$seed" = "${V2_AFTER_SEED-1}" ]; then
+    for s in ${V2_SEEDS-1 2}; do run_v2_seed "$s"; done
+  fi
 done
 status "DONE: all arms and evals finished"
