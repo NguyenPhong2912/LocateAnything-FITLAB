@@ -15,6 +15,17 @@ RUNS=runs/$(hostname)
 
 log() { echo "[c2watchdog $(date '+%F %T')] $*"; }
 
+# Alive if a chain or train.py of ours (not eval.py: a side eval runs without a chain) shows up in any of 3 checks 10 s apart: a single
+# pgrep missed a live chain on 2026-11-04 13:51 (after an NFS glitch) and a duplicate chain started.
+chain_alive() {
+  for _ in 1 2 3; do
+    pgrep -f '^bash scripts/run_c2_chain.sh' > /dev/null && return 0
+    pgrep -f 'scripts/train\.py --run-dir' > /dev/null && return 0
+    sleep 10
+  done
+  return 1
+}
+
 if pgrep -f '^bash scripts/c2_watchdog.sh' | grep -vqx "$$"; then
   log "another watchdog is running, exiting"; exit 0
 fi
@@ -24,7 +35,7 @@ while true; do
   case "$st" in
     *FAILED*|*DONE*) log "chain finished: $st"; exit 0 ;;
   esac
-  if pgrep -f '^bash scripts/run_c2_chain.sh' > /dev/null; then
+  if chain_alive; then
     :
   elif [ -n "$(find "$RUNS" cache/c2 -mmin "-${STALE_MIN}" -type f -print -quit 2>/dev/null)" ]; then
     log "no chain process here, but files changed in the last ${STALE_MIN} min; not relaunching"
