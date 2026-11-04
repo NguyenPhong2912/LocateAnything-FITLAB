@@ -7,12 +7,18 @@
 #   DRY=1 bash scripts/run_c3_chain.sh     # print the steps only
 # Env: PER_TRAIN (1500), PER_HELDOUT (200), EPOCHS (10), NEED_GB (10 for extract, 3 for train),
 #      MAX_TRIES per step (20), TAG (v1) -> $SHARED/cache/c3/{train,heldout}_$TAG.
+# C3 v2 (visual cross-attention head): HEAD=v2 (TAG defaults to v2) extracts with
+#   --visual-states (shards ~35 GB for the default train set, VIS_POOL=2 -> ~9 GB) and trains with
+#   scripts/c3_train_v2.py (V1_HEAD: v1 head.pt reported next to v2; EPOCHS default 12).
 set -uo pipefail
 cd "$(dirname "$0")/.."
 export LA_VENV="${LA_VENV:-$PWD/.venv312}"
 source env/fitlab.env
 export TMPDIR="${TMPDIR:-$PWD/runs/tmp}"; mkdir -p "$TMPDIR"
-TAG=${TAG:-v1}
+HEAD=${HEAD:-v1}
+if [ "$HEAD" = v2 ]; then TAG=${TAG:-v2}; else TAG=${TAG:-v1}; fi
+EXTRA_EXTRACT=()
+[ "$HEAD" = v2 ] && EXTRA_EXTRACT=(--visual-states --vis-pool "${VIS_POOL:-1}" --shard-size "${SHARD_SIZE:-5000}")
 TRAIN_DIR=$SHARED/cache/c3/train_$TAG
 HELD_DIR=$SHARED/cache/c3/heldout_$TAG
 MAX_TRIES=${MAX_TRIES:-20}
@@ -45,9 +51,16 @@ step() {  # step NAME NEED_GB CMD...
 
 log "python $(command -v python), out $TRAIN_DIR $HELD_DIR"
 step extract_train "${NEED_GB:-10}" python scripts/c3_extract.py --split train \
-  --per-dataset "${PER_TRAIN:-1500}" --out "$TRAIN_DIR" --resume || exit 1
+  --per-dataset "${PER_TRAIN:-1500}" --out "$TRAIN_DIR" --resume "${EXTRA_EXTRACT[@]}" || exit 1
 step extract_heldout "${NEED_GB:-10}" python scripts/c3_extract.py --split heldout \
-  --per-dataset "${PER_HELDOUT:-200}" --out "$HELD_DIR" --resume || exit 1
-step train 3 python scripts/c3_train.py --train "$TRAIN_DIR" --val "$HELD_DIR" \
-  --epochs "${EPOCHS:-10}" || exit 1
+  --per-dataset "${PER_HELDOUT:-200}" --out "$HELD_DIR" --resume "${EXTRA_EXTRACT[@]}" || exit 1
+if [ "$HEAD" = v2 ]; then
+  V1_ARGS=()
+  [ -n "${V1_HEAD:-}" ] && V1_ARGS=(--v1-head "$V1_HEAD")
+  step train_v2 "${TRAIN_NEED_GB:-6}" python scripts/c3_train_v2.py --train "$TRAIN_DIR" --val "$HELD_DIR" \
+    --epochs "${EPOCHS:-12}" "${V1_ARGS[@]}" || exit 1
+else
+  step train 3 python scripts/c3_train.py --train "$TRAIN_DIR" --val "$HELD_DIR" \
+    --epochs "${EPOCHS:-10}" || exit 1
+fi
 log "done"

@@ -6,6 +6,8 @@
     python scripts/c3_extract.py <same args> --resume        # continue after a crash or kill
     python scripts/c3_extract.py --split heldout --per-dataset 200 --ntp-window 8 --out ...
                                                              # + NTP vs MTP coordinate logits
+    python scripts/c3_extract.py <train args> --visual-states --out "$SHARED/cache/c3/train_v2"
+                                                             # + image-token states (C3 v2 head)
 
 For each official train sample (eval images dropped by file stem / page hash), builds the
 NTP + MTP training sequence with EVERY block kept, runs the frozen backbone once under the
@@ -22,6 +24,12 @@ Shards: <out>/shard_XXXXX.pt with
   argmax) · s_gt_lp [N, 4] fp32 · s_coord_mass [N, 4] fp16. The NTP rows are the x0 rows that
   predict the box's coordinates (BoxBlock.ntp_row), from the same forward. Readers that do
   not know these keys ignore them.
+  With --visual-states, also <out>/vis_XXXXX.pt next to each shard (la.heads.visual): the
+  final-norm hidden states of the image tokens of each of the shard's samples, fp16, row-major
+  over the merged token grid (optionally --vis-pool P x P averaged), with offsets, grids and
+  the sample keys; the shard's meta.json entry gains vis_file / n_vis_tokens. The vis file is
+  written before its shard, so a shard on disk always has its vis file. Off by default: the
+  shards and the existing readers are unchanged.
 and <out>/meta.json (format la.heads.features.SHARD_FORMAT): args, counts, the shard list,
 provenance (git commit + dirty flag, host, dtype, patches) and peak VRAM. It is written at
 start, after every shard ("complete": false) and at the end ("complete": true).
@@ -51,11 +59,12 @@ sys.path.insert(0, str(ROOT / "src"))
 
 EVAL_DIRS = {"SROIE": "sroie", "HierText": "hiertext", "DocLayNet": "doclaynet", "COCO": "coco"}
 SHARD_RE = re.compile(r"^shard_(\d{5})\.pt$")
+VIS_RE = re.compile(r"^vis_(\d{5})\.pt$")
 # Args that decide what the shards hold: --resume refuses to continue under other values.
 CONTENT_ARGS = ("datasets", "per_dataset", "split", "heldout_frac", "split_seed", "seed", "order",
-                "max_seq_len", "ntp_window")
+                "max_seq_len", "ntp_window", "visual_states", "vis_pool")
 # Value of a content arg in a meta.json written before the arg existed.
-CONTENT_DEFAULTS = {"ntp_window": 0}
+CONTENT_DEFAULTS = {"ntp_window": 0, "visual_states": False, "vis_pool": 1}
 OOM_WAIT_S = 30.0
 
 
@@ -109,7 +118,7 @@ def prepare_out(out: str, overwrite: bool, resume: bool) -> None:
         raise SystemExit(f"{out} is not empty; pass --resume to continue that extraction or "
                          f"--overwrite to replace it")
     for n in names:
-        if _is_temp(n) or (overwrite and (SHARD_RE.match(n) or n == "meta.json")):
+        if _is_temp(n) or (overwrite and (SHARD_RE.match(n) or VIS_RE.match(n) or n == "meta.json")):
             os.remove(os.path.join(out, n))
 
 
@@ -165,10 +174,21 @@ def read_resume_state(out: str, args: dict) -> ResumeState:
     if len(names) < int(old.get("n_shards") or 0):
         raise SystemExit(f"{out}: meta.json lists {old['n_shards']} shards, {len(names)} on disk")
     st.meta = old
+    with_vis = bool(get(args, "visual_states"))
     for n in names:
         sh = torch.load(os.path.join(out, n), map_location="cpu", mmap=True)
         rec = int(sh["k"].shape[0])
-        st.shards.append({"file": n, "n_records": rec, "n_samples": len(sh["samples"])})
+        entry = {"file": n, "n_records": rec, "n_samples": len(sh["samples"])}
+        if with_vis:
+            from la.heads.visual import check_vis, vis_name
+            vn = vis_name(int(SHARD_RE.match(n).group(1)))  # type: ignore[union-attr]
+            vp = os.path.join(out, vn)
+            if not os.path.exists(vp):
+                raise SystemExit(f"{out}: {n} has no {vn}; use --overwrite")
+            vis = torch.load(vp, map_location="cpu", mmap=True)
+            check_vis(vis, sh["samples"], vp)
+            entry.update({"vis_file": vn, "n_vis_tokens": int(vis["vis"].shape[0])})
+        st.shards.append(entry)
         st.n_records += rec
         st.correct += int(sh["stock_correct"])
         for smp in sh["samples"]:
@@ -217,6 +237,11 @@ def main() -> int:
     ap.add_argument("--ntp-window", type=int, default=0,
                     help="R > 0: also store NTP and MTP coordinate argmax, GT log-prob and a 2R+1 "
                          "log-prob window around the MTP argmax (la.heads.streams); 0 = off")
+    ap.add_argument("--visual-states", action="store_true",
+                    help="also store the image tokens' final-norm hidden states per sample in "
+                         "vis_XXXXX.pt next to each shard (la.heads.visual; C3 v2 head)")
+    ap.add_argument("--vis-pool", type=int, default=1,
+                    help="with --visual-states: average-pool P x P merged tokens (1 = keep all)")
     ap.add_argument("--out", required=True)
     mode = ap.add_mutually_exclusive_group()
     mode.add_argument("--resume", action="store_true",
@@ -226,6 +251,8 @@ def main() -> int:
     args = ap.parse_args()
     if args.ntp_window < 0:
         ap.error("--ntp-window must be >= 0")
+    if args.vis_pool < 1 or (args.vis_pool != 1 and not args.visual_states):
+        ap.error("--vis-pool must be >= 1 and needs --visual-states")
 
     prepare_out(args.out, args.overwrite, args.resume)
     st = read_resume_state(args.out, vars(args)) if args.resume else ResumeState()
@@ -238,6 +265,7 @@ def main() -> int:
     from la.data.registry import data_dir
     from la.heads.features import SHARD_FORMAT, sample_boxes
     from la.heads.streams import STREAM_KEYS, stream_records
+    from la.heads.visual import gather_visual, pack_vis, write_vis
     from la.model import load_model
     from la.runner import gpu
     from la.runner.rundir import git_info, now_iso, software_info, write_json_atomic
@@ -255,6 +283,8 @@ def main() -> int:
                                 "started": now_iso(), **prov, "dtype": "float16",
                                 "patches": patches.to_json(), "hidden_size": None, "resumes": [],
                                 "ntp_window": args.ntp_window}
+        if args.visual_states:
+            meta.update({"visual_states": True, "vis_pool": args.vis_pool})
     else:
         # The first run's args and provenance stay on top; each resume is appended.
         meta = dict(st.meta)
@@ -270,6 +300,7 @@ def main() -> int:
                      "boxes": st.boxes.get(name, 0)} for name in args.datasets}
     shards: list[dict] = list(st.shards)
     n_shard, n_rec, correct = len(shards), st.n_records, st.correct
+    n_vis_tok = sum(int(s.get("n_vis_tokens", 0)) for s in shards)
     meta_path = os.path.join(args.out, "meta.json")
 
     def save_meta(complete: bool) -> None:
@@ -281,6 +312,8 @@ def main() -> int:
         meta.update({"complete": complete, "counts": counts, "n_records": n_rec, "n_shards": n_shard,
                      "shards": shards, "stock_slot_acc": correct / max(1, 4 * n_rec),
                      "seconds": round(prev_s + time.time() - t0, 1), "updated": now_iso(), **peak})
+        if args.visual_states:
+            meta["n_vis_tokens"] = n_vis_tok
         write_json_atomic(meta_path, meta)
 
     save_meta(complete=False)                    # claims --out before the slow model load
@@ -299,6 +332,7 @@ def main() -> int:
     if args.ntp_window > 0:
         buf.update({k: [] for k in STREAM_KEYS})
     samples_meta: list[dict] = []
+    vis_buf: list[dict] = []                     # --visual-states: one gather_visual() per sample
     buf_correct = 0
 
     def flush() -> None:
@@ -308,18 +342,24 @@ def main() -> int:
         shard: dict[str, Any] = {k: torch.cat(v) for k, v in buf.items()}
         shard["samples"] = list(samples_meta)
         shard["stock_correct"] = buf_correct
-        shards.append(write_shard(args.out, n_shard, shard))
+        vis_entry: dict = {}
+        if args.visual_states:                   # vis file first: a shard on disk has its vis file
+            keys = [(m["dataset"], m["sample_id"]) for m in samples_meta]
+            vis_entry = write_vis(args.out, n_shard, pack_vis(vis_buf, keys, args.vis_pool))
+        shards.append({**write_shard(args.out, n_shard, shard), **vis_entry})
         n_shard += 1
         for v in buf.values():
             v.clear()
         samples_meta.clear()
+        vis_buf.clear()
         buf_correct = 0
         save_meta(complete=False)
 
-    def forward(item, sb) -> tuple[Any, Any, int, dict]:
-        """h [n, 4, D] fp16 and bins [n, 4] int16 on the CPU, the stock slot hits and (with
-        --ntp-window) the NTP/MTP stream records. Every GPU tensor of the forward is local,
-        so an OOM releases them when the frame goes."""
+    def forward(item, sb) -> tuple[Any, Any, int, dict, Optional[dict]]:
+        """h [n, 4, D] fp16 and bins [n, 4] int16 on the CPU, the stock slot hits, (with
+        --ntp-window) the NTP/MTP stream records and (with --visual-states) the image-token
+        states. Every GPU tensor of the forward is local, so an OOM releases them when the
+        frame goes."""
         dev = item.prepared.pixel_values.device
         with torch.no_grad():
             vit = vision_embeds(handle, item.prepared.pixel_values, item.prepared.image_grid_hws)
@@ -340,7 +380,11 @@ def main() -> int:
                     raise RuntimeError("NTP row outside x0")
                 extra = stream_records(hid, w_coord, rows, ntp_rows, bins, args.ntp_window,
                                        w_full=lm.lm_head.weight)
-        return h.to(torch.float16).cpu(), bins.to(torch.int16).cpu(), hit, extra
+            vis = None
+            if args.visual_states:
+                vis = gather_visual(hid, ids[0], T.IMG_CONTEXT, item.prepared.image_grid_hws,
+                                    args.vis_pool)
+        return h.to(torch.float16).cpu(), bins.to(torch.int16).cpu(), hit, extra, vis
 
     def extract(name: str, s) -> tuple[str, Any]:
         """("ok", (sb, h, bins, hit)) or (reason, None); rebuilt from scratch on a retry."""
@@ -352,10 +396,12 @@ def main() -> int:
         sb = sample_boxes(s, item.seq, ans)
         if not sb.blocks:
             return "no_box", None
-        h, bins, hit, extra = forward(item, sb)
+        h, bins, hit, extra, vis = forward(item, sb)
         if not bool(torch.isfinite(h).all()):   # fp16 overflow: would poison the head's loss
             return "nonfinite", None
-        return "ok", (sb, h, bins, hit, extra)
+        if vis is not None and not bool(torch.isfinite(vis["vis"]).all()):
+            return "nonfinite", None
+        return "ok", (sb, h, bins, hit, extra, vis)
 
     for name in args.datasets:
         leaks = eval_stems(data_dir(), name)
@@ -381,7 +427,7 @@ def main() -> int:
             if status != "ok":
                 c[status] += 1
                 continue
-            sb, h, bins, hit, extra = payload
+            sb, h, bins, hit, extra, vis = payload
             si = len(samples_meta)
             samples_meta.append({"dataset": name, "sample_id": s.sample_id, "cont": sb.cont,
                                  "group": sb.groups})
@@ -394,6 +440,9 @@ def main() -> int:
             buf["sample"].append(torch.full((n,), si, dtype=torch.int32))
             for key, v in extra.items():
                 buf[key].append(v)
+            if vis is not None:
+                vis_buf.append(vis)
+                n_vis_tok += int(vis["vis"].shape[0])
             buf_correct += hit
             correct += hit
             c["used"] += 1
