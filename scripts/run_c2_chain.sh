@@ -381,6 +381,18 @@ EOF2
 }
 
 # 5. the arms, seed by seed
+# Late-bound hooks (2026-11-04): scripts/chain_hooks/<name>.sh is sourced in a subshell when the
+# chain reaches <name>, so steps can be added while the chain runs (the file is read at that moment).
+# It may use step/eval_ref/log/status. A failing or missing hook never stops the chain.
+run_hook() {
+  local f="scripts/chain_hooks/$1.sh"
+  [ -f "$f" ] || return 0
+  log "hook $1: $f"
+  if [ -n "${DRY:-}" ]; then log "DRY hook $1"; return 0; fi
+  ( set +e; . "$f" ) || log "hook $1 failed (rc $?); continuing"
+  return 0
+}
+
 for seed in $SEEDS; do
   for job in $ARMS; do
     if [ -n "${V2_EVAL_BEFORE-c2_ocr_gt_s1}" ] && [ "${job}_s$seed" = "${V2_EVAL_BEFORE-c2_ocr_gt_s1}" ]; then
@@ -400,13 +412,13 @@ for seed in $SEEDS; do
   # v2 seeds before the v1 seed-1 evals (2026-11-04 21:00): v2 is the main C2 arm, its 3-seed
   # verdict matters more than v1 seed-1 numbers. V2_FIRST=0 restores the old order.
   if [ "$seed" = "${V2_AFTER_SEED-1}" ] && [ "${V2_FIRST:-1}" = "1" ]; then
-    for s in ${V2_SEEDS-1 2}; do run_v2_seed "$s"; done
+    for s in ${V2_SEEDS-1 2}; do run_v2_seed "$s"; run_hook "after_v2_s$s"; done
   fi
   for job in $ARMS; do
     step "eval_${job}_s$seed" "$([ "${GRAB:-1}" = "1" ] && echo 0 || echo "${NEED_GB_EVAL:-9.5}")" eval_arm "$job" "$seed"
   done
   if [ "$seed" = "${V2_AFTER_SEED-1}" ] && [ "${V2_FIRST:-1}" != "1" ]; then
-    for s in ${V2_SEEDS-1 2}; do run_v2_seed "$s"; done
+    for s in ${V2_SEEDS-1 2}; do run_v2_seed "$s"; run_hook "after_v2_s$s"; done
   fi
 done
 if [ "${REFCOCOG:-1}" = "1" ]; then
@@ -418,4 +430,5 @@ if [ "${REFCOCOG:-1}" = "1" ]; then
     fi
   done
 fi
+run_hook before_done
 status "DONE: all arms and evals finished"
