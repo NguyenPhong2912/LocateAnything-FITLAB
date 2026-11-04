@@ -106,7 +106,10 @@ def check(name: str, split_content: bool) -> dict:
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--datasets", nargs="+", default=list(registry.DATASETS))
+    ap.add_argument("--datasets", nargs="+",
+                    default=[n for n in registry.DATASETS if n not in registry.QUERY_DATASETS],
+                    help="default: every image-per-row dataset (RefCOCOg: "
+                         "scripts/build_refcocog_subset.py --check)")
     ap.add_argument("--json", type=Path, default=None, help="write the report here")
     ap.add_argument("--split-content", action="store_true",
                     help="verify the committed rex_internal split file (inputs, ids, image "
@@ -116,6 +119,10 @@ def main() -> int:
     for name in args.datasets:
         if name not in registry.DATASETS:
             print(f"unknown dataset {name}", file=sys.stderr)
+            return 2
+        if name in registry.QUERY_DATASETS:
+            print(f"{name}: not checked here; use scripts/build_refcocog_subset.py --check",
+                  file=sys.stderr)
             return 2
         rep = check(name, args.split_content)
         reports.append(rep)

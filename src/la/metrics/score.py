@@ -15,6 +15,7 @@ from la.metrics.other_metric import (
     la_extracted_predictions, normalize_keys_compat,
 )
 from la.metrics.point_metric import image_point_pr, image_point_pr_clean
+from la.metrics.rec_metric import query_iou, rec_scores
 from la.metrics.textnorm import normalize_category_name
 from la.schemas import METRICS_SCHEMA, DatasetSample, PredItem, PredRecord
 
@@ -144,6 +145,8 @@ def score_records(samples: dict[tuple[str, str], DatasetSample], records: Sequen
             "timing": timing_summary(rs, ref),
             "vram": vram_summary(rs),
         })
+        if pairs[0][0].task == "grounding":
+            g["rec"] = rec_scores([query_iou(s, _items(r), _wh(r, s)) for s, r in pairs])
         out.append(g)
     return out
 

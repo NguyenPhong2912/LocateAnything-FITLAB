@@ -14,6 +14,9 @@ PROMPT_STYLES = ("eval_code", "readme")
 OCR_PREFIX = "Detect all the text in box format."
 DETECT_PREFIX = "Locate all the instances that matches the following description: "
 POINT_PREFIX = "Point to: "
+# Referring-expression grounding, one box: README `ground_single` (io.md §3.1). Used for both
+# styles; the paper's eval code for RefCOCOg is not in our reference copy.
+GROUND_SINGLE_PREFIX = "Locate a single instance that matches the following description: "
 CAT_JOIN = "</c>"
 
 
@@ -31,6 +34,10 @@ def build_prompt(task: Task, categories: Sequence[str], style: str = "eval_code"
         if not cats:
             raise ValueError(f"{task} prompt needs at least one category")
         return DETECT_PREFIX + CAT_JOIN.join(cats) + "."
+    if task == "grounding":
+        if len(cats) != 1:
+            raise ValueError(f"grounding takes exactly one expression per call, got {len(cats)}")
+        return GROUND_SINGLE_PREFIX + cats[0] + "."
     if task == "pointing":
         if len(cats) != 1:
             raise ValueError(f"pointing takes exactly one category per call, got {len(cats)}")

@@ -32,6 +32,12 @@ SUMMARY_KEY = ("dataset", "mode", "variant", "greedy", "adapter")
 COLUMNS = ["run", "dataset", "mode", "variant", "greedy", "adapter", "n_seeds", "passes",
            "f1_miou", "f1_50", "f1_95", "fallback_rate", "t_generate_s", "speed_vs_slow",
            "n_errors", "complete", "paper_f1_miou"]
+REC_COLUMNS = ["rec_acc50", "rec_miou"]     # only when a row has them (RefCOCOg)
+
+
+def columns_for(table: list[dict]) -> list[str]:
+    has_rec = any(row.get(c, "-") != "-" for row in table for c in REC_COLUMNS)
+    return COLUMNS[:-1] + REC_COLUMNS + COLUMNS[-1:] if has_rec else list(COLUMNS)
 
 
 def _stat(row: dict, key: str) -> tuple[Optional[float], Optional[float]]:
@@ -109,14 +115,17 @@ def build_table(rows: list[dict]) -> list[dict]:
             "n_errors": "-" if n_err is None else n_err,
             "complete": "yes" if complete else "NO",
             "paper_f1_miou": "-" if paper is None else f"{paper:.1f}",
+            "rec_acc50": fmt_pm(*_stat(r, "rec_acc_50")),
+            "rec_miou": fmt_pm(*_stat(r, "rec_miou")),
         })
     return out
 
 
 def to_markdown(table: list[dict]) -> str:
-    head = ("| " + " | ".join(COLUMNS) + " |\n"
-            + "|" + "|".join("---" for _ in COLUMNS) + "|\n")
-    body = "".join("| " + " | ".join("" if row[c] is None else str(row[c]) for c in COLUMNS)
+    cols = columns_for(table)
+    head = ("| " + " | ".join(cols) + " |\n"
+            + "|" + "|".join("---" for _ in cols) + "|\n")
+    body = "".join("| " + " | ".join("" if row[c] is None else str(row[c]) for c in cols)
                    + " |\n" for row in table)
     note = ("\nF1 values are compat (LA-eval) F1 x100, mean ± std over sampling seeds "
             "(greedy rows: one run). Speed is slow t_generate / this t_generate within the "
@@ -138,7 +147,7 @@ def main(argv: list[str] | None = None) -> int:
     out.write_text(f"# {out.stem}\n\nRuns: " + ", ".join(a.runs) + "\n\n" + to_markdown(table),
                    encoding="utf-8")
     with open(out.with_suffix(".csv"), "w", newline="", encoding="utf-8") as fh:
-        w = csv.DictWriter(fh, fieldnames=COLUMNS)
+        w = csv.DictWriter(fh, fieldnames=columns_for(table), extrasaction="ignore")
         w.writeheader()
         w.writerows(table)
     print(f"wrote {out} and {out.with_suffix('.csv')} ({len(table)} rows)")

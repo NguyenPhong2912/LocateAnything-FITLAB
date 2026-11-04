@@ -23,12 +23,12 @@ _DD = "$DATA_DIR"
 
 @dataclass(frozen=True)
 class DatasetInfo:
-    name: str                 # "SROIE","HierText","DocLayNet","Dense200","COCO","Dense200Point"
-    task: Task                # ocr | ocr | layout | detection | detection | pointing
+    name: str                 # "SROIE","HierText","DocLayNet","Dense200","COCO","Dense200Point","RefCOCOg"
+    task: Task                # ocr | ocr | layout | detection | detection | pointing | grounding
     metric: MetricKind        # other_metric x4 | coco_fasteval | point_metric
     root: str                 # $DATA_DIR/<Name>   (image_root; JSONL image_path is relative to it)
     jsonl: str                # $DATA_DIR/<Name>/_annotations/box_eval/<Name>.jsonl (point_eval for points)
-    n_expected: int           # 360, 1723, 6480, 200, 4952, 200
+    n_expected: int           # 360, 1723, 6480, 200, 4952, 200, 4889
 
 
 def _box(name: str, task: Task, metric: MetricKind, n: int) -> DatasetInfo:
@@ -45,7 +45,16 @@ DATASETS: dict[str, DatasetInfo] = {
     # Same images and download as Dense200 (point_eval JSONL ships in the Dense200 folder).
     "Dense200Point": DatasetInfo("Dense200Point", "pointing", "point_metric", f"{_DD}/Dense200",
                                  f"{_DD}/Dense200/_annotations/point_eval/Dense200.jsonl", 200),
+    # RefCOCOg umd val (Rex-Omni-EvalData RefCOCOg_val.jsonl, one row per query): images are COCO
+    # train2014 ids read from the train2017 folder; rows -> samples in la.data.refcoco.
+    "RefCOCOg": DatasetInfo("RefCOCOg", "grounding", "other_metric",
+                            f"{_DD}/COCO/official/train2017",
+                            f"{_DD}/RefCOCOg/_annotations/box_eval/RefCOCOg_val.jsonl", 4889),
 }
+
+# Datasets whose rows are not one image each (la.data.refcoco); generic Rex tooling
+# (check_data.py, build_subsets.py, rex_internal splits) does not apply to them.
+QUERY_DATASETS = frozenset({"RefCOCOg"})
 
 # sha256 of the JSONL files at Rex-Omni-EvalData revision daff862b (checked 2026-10-17;
 # sizes match the HF tree API, DocLayNet also matches its LFS oid).
@@ -57,6 +66,8 @@ JSONL_SHA256: dict[str, str] = {
     "Dense200": "c10545c598fbd14f757fc55953bdf5de3acd692f755a2df9fb626641ad840ba6",
     "COCO": "29950dcff149b6cc21abdee001bbd54af7c18d77bc641f8a3f23a93d8d797f34",
     "Dense200Point": "8073bdcfc9343c160cb55ab3b15700fd80a11a7b41d204f3f5ca457b5c32a4ae",
+    # 2026-11-04, scripts/download_refcocog.sh (size + git blob sha1 match the HF tree).
+    "RefCOCOg": "9f7ecd3fc2d11a554ebd5ddafd13d62231796bf53a21a6dd70e6bcbe7d997d3c",
 }
 
 SPLIT_SUBSETS = ("train", "heldout", "test")
@@ -238,6 +249,8 @@ def load_dataset(name: str, subset: str = "full", limit: int | None = None, *,
         raise ValueError(f"limit must be >= 0 or None: {limit}")
     info = get_info(name)
     rows = read_rex_jsonl(info.jsonl)
+    if name in QUERY_DATASETS:
+        return _load_query_dataset(info, rows, subset, limit, require_images)
     ids, label = resolve_subset(name, subset)
     if ids is not None:
         by_id = {r["image_path"]: r for r in rows}
@@ -249,3 +262,23 @@ def load_dataset(name: str, subset: str = "full", limit: int | None = None, *,
     if limit is not None:
         rows = rows[:limit]
     return samples_for_rows(name, rows, split=label, require_images=require_images)
+
+
+def _load_query_dataset(info: DatasetInfo, rows: list[dict], subset: str, limit: int | None,
+                        require_images: bool) -> list[DatasetSample]:
+    """RefCOCOg: rows get per-query ids (la.data.refcoco); subsets list those ids."""
+    from la.data import refcoco
+    rows = refcoco.with_query_ids(rows)
+    if subset.startswith("split:") or subset in SPLIT_SUBSETS:
+        raise ValueError(f"{info.name}: eval-only dataset, no train/heldout/test splits")
+    ids, label = resolve_subset(info.name, subset)
+    if ids is not None:
+        by_id = {r["sample_id"]: r for r in rows}
+        missing = [i for i in ids if i not in by_id]
+        if missing:
+            raise KeyError(f"{info.name}/{subset}: {len(missing)} ids not in {info.jsonl}, "
+                           f"e.g. {missing[:3]}")
+        rows = [by_id[i] for i in ids]
+    if limit is not None:
+        rows = rows[:limit]
+    return refcoco.samples_for_rows(info, rows, split=label, require_images=require_images)

@@ -25,6 +25,8 @@ METRICS: dict[str, Callable[[dict], Optional[float]]] = {
     "clean_text_exact_f1_miou": _get(("clean", "text_exact", "f1_miou")),
     "clean_class_f1_miou": _get(("clean", "class", "f1_miou")),
     "clean_agnostic_f1_miou": _get(("clean", "agnostic", "f1_miou")),
+    "rec_acc_50": _get(("rec", "acc_50")),
+    "rec_miou": _get(("rec", "miou")),
     "fallback_rate": _get(("decode", "fallback_rate")),
     "t_generate_mean_s": _get(("timing", "t_generate_mean_s")),
 }

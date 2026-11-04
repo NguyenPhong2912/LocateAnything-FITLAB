@@ -15,7 +15,7 @@ import types
 import typing
 
 Mode = Literal["fast", "slow", "hybrid"]
-Task = Literal["ocr", "detection", "layout", "pointing"]
+Task = Literal["ocr", "detection", "layout", "pointing", "grounding"]
 MetricKind = Literal["other_metric", "coco_fasteval", "point_metric"]
 ItemKind = Literal["box", "point", "none"]
 
