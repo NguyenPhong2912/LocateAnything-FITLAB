@@ -397,10 +397,15 @@ for seed in $SEEDS; do
     step refcocog_c2_v2_s0 0 eval_ref refcocog_c2_v2_s0 configs/c2_eval_refcocog.yaml \
       "$(cat "$V2_STATE/c2_v2_s0.run_dir" 2>/dev/null)" 0
   fi
+  # v2 seeds before the v1 seed-1 evals (2026-11-04 21:00): v2 is the main C2 arm, its 3-seed
+  # verdict matters more than v1 seed-1 numbers. V2_FIRST=0 restores the old order.
+  if [ "$seed" = "${V2_AFTER_SEED-1}" ] && [ "${V2_FIRST:-1}" = "1" ]; then
+    for s in ${V2_SEEDS-1 2}; do run_v2_seed "$s"; done
+  fi
   for job in $ARMS; do
     step "eval_${job}_s$seed" "$([ "${GRAB:-1}" = "1" ] && echo 0 || echo "${NEED_GB_EVAL:-9.5}")" eval_arm "$job" "$seed"
   done
-  if [ "$seed" = "${V2_AFTER_SEED-1}" ]; then
+  if [ "$seed" = "${V2_AFTER_SEED-1}" ] && [ "${V2_FIRST:-1}" != "1" ]; then
     for s in ${V2_SEEDS-1 2}; do run_v2_seed "$s"; done
   fi
 done
