@@ -318,6 +318,35 @@ fi
 log "training needs ${NEED_TRAIN} GB free (smoke peak + ${VRAM_MARGIN_GB:-1.5} GB margin)"
 step eval_smoke "${NEED_GB_EVAL:-11}" eval_smoke
 
+# C3 NTP-vs-MTP check (2026-11-04, results/c3_v1_diagnosis.md "Check before v2b"): one optional
+# GPU job (~30-35 min, ~11 GB reserved) between c2_ocr_gt_s1 and the seed-1 evals. Waits up to
+# C3_NTP_WAIT_MIN (60) for C3_NTP_NEED_GB (12) free; any failure or timeout is logged and the chain
+# goes on (rerun it by hand later). C3_NTP=0 disables. Then the CPU analysis -> results/c3_ntp_vs_mtp.md.
+c3_ntp_check() {
+  if [ -n "${DRY:-}" ]; then log "DRY c3_ntp_extract (waits up to ${C3_NTP_WAIT_MIN:-60} min for ${C3_NTP_NEED_GB:-12} GB)"; return 0; fi
+  local f="$STATE_DIR/c3_ntp_extract.run_dir" rd out="$SHARED/cache/c3/heldout_ntp_v1" n=0
+  if [ -f "$f" ] && [ -d "$(cat "$f")" ]; then rd="$(cat "$f")"; else
+    rd="$SHARED/runs/$(hostname)/$(date +%Y%m%d-%H%M)_c3_ntp_extract"; mkdir -p "$rd"; echo "$rd" > "$f"
+  fi
+  [ "$(cat "$rd/exit_code" 2>/dev/null)" = "0" ] && { log "c3_ntp_extract: already done"; return 0; }
+  while lt "$(free_gb)" "${C3_NTP_NEED_GB:-12}"; do
+    n=$((n + 1))
+    [ "$n" -gt $(( ${C3_NTP_WAIT_MIN:-60} * 2 )) ] && { log "c3_ntp_extract: no ${C3_NTP_NEED_GB:-12} GB in ${C3_NTP_WAIT_MIN:-60} min; skipped"; return 0; }
+    sleep 30
+  done
+  log "c3_ntp_extract: run dir $rd, out $out"
+  nvidia-smi > "$rd/nvidia_smi_start.txt" 2>&1
+  python scripts/c3_extract.py --split heldout --per-dataset 200 --ntp-window 8 --out "$out" --resume \
+    > "$rd/log.txt" 2>&1
+  local rc=$?
+  echo "$rc" > "$rd/exit_code"
+  if [ "$rc" -ne 0 ]; then log "c3_ntp_extract: exit $rc (log $rd/log.txt); skipped"; return 0; fi
+  python scripts/c3_ntp_vs_mtp.py --shards "$out" --out-md results/c3_ntp_vs_mtp.md \
+    --out-json results/c3_ntp_vs_mtp.json >> "$rd/log.txt" 2>&1 \
+    && log "c3_ntp_extract: done, results/c3_ntp_vs_mtp.md" || log "c3_ntp_vs_mtp.py failed (log $rd/log.txt)"
+  return 0
+}
+
 # 5. the arms, seed by seed
 for seed in $SEEDS; do
   for job in $ARMS; do
@@ -328,6 +357,7 @@ for seed in $SEEDS; do
     step "${job}_s$seed" "$([ "${GRAB:-1}" = "1" ] && echo 0 || echo "$NEED_TRAIN")" \
       train_arm "$job" "$seed" "$NEED_TRAIN"
   done
+  if [ "$seed" = "1" ] && [ "${C3_NTP:-1}" = "1" ]; then c3_ntp_check; fi
   for job in $ARMS; do
     step "eval_${job}_s$seed" "$([ "${GRAB:-1}" = "1" ] && echo 0 || echo "${NEED_GB_EVAL:-9.5}")" eval_arm "$job" "$seed"
   done
