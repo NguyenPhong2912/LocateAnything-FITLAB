@@ -551,6 +551,8 @@ def _load_handle(cfg: TrainConfig) -> Any:
         if on_cuda and not wait_for_free_vram(rt.min_free_vram_gb, rt.wait_free_vram_max_min,
                                               poll_s=rt.vram_poll_s, log=_log):
             raise RuntimeError(f"NO_VRAM: less than {rt.min_free_vram_gb} GB free")
+        if on_cuda and rt.reserve_vram_gb > 0:
+            reserve_vram(rt.reserve_vram_gb, log=_log)   # grab before the move, not after
 
     patches = TuringPatches.from_any(cfg.model.patches)
     handle = load_model(cfg.model.dir, dtype=cfg.model.dtype, patches=patches,

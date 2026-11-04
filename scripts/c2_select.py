@@ -91,6 +91,7 @@ def run_eval(cfg, samples: list, adapter_dir: str | None, name: str, out_dir: st
     def wait() -> None:
         if not gpu.wait_for_free_vram(a.min_free_vram_gb, a.wait_free_vram_max_min, a.poll_s, log=_log):
             raise TimeoutError("NO_VRAM")
+        gpu.reserve_vram(a.min_free_vram_gb, log=_log)   # grab before the move, not after
 
     try:
         handle = load_model(cfg.model.dir or os.environ["LA_MODEL_DIR"], "float16", patches=TuringPatches(),

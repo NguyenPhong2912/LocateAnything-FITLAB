@@ -119,12 +119,12 @@ def _load(model_dir: str, dtype: Any, device: str, patches: Optional[TuringPatch
         attn_implementation="sdpa",      # overrides config.json "_attn_implementation": "magi"
         trust_remote_code=True,
     ).eval()
-    if before_place is not None:
-        before_place()                   # e.g. wait for VRAM with the weights already in RAM
     if gpu_budget_gb is None:
-        model = _place(model, device, patches, adapter_dir)
+        model = _place_retrying(model, device, patches, adapter_dir, before_place)
         offload_report = None
     else:
+        if before_place is not None:
+            before_place()               # e.g. wait for VRAM with the weights already in RAM
         model, offload_report = _place_offloaded(model, device, patches, adapter_dir,
                                                  gpu_budget_gb, offload_reserve_gb)
     adapter = adapter_dir
@@ -136,6 +136,36 @@ def _load(model_dir: str, dtype: Any, device: str, patches: Optional[TuringPatch
     if offload_report is not None:
         handle.backend_report["offload"] = offload_report.to_json()
     return handle
+
+
+PLACE_OOM_TRIES = 20
+
+
+def _place_retrying(model: Any, device: Any, patches: TuringPatches, adapter_dir: Optional[str],
+                    before_place: Optional[Callable[[], None]],
+                    tries: int = PLACE_OOM_TRIES) -> Any:
+    """before_place() then _place(); on a CUDA OOM during the move itself (the shared GPU filled
+    up between the VRAM check and the copy) move the weights back to RAM, release the cache and
+    wait again instead of failing the job and reloading from NFS. The adapter merge runs only
+    after a complete move, so a retry never merges twice."""
+    import torch
+    for attempt in range(1, tries + 1):
+        if before_place is not None:
+            before_place()               # e.g. wait for VRAM (and reserve) with the weights in RAM
+        if patches.share_rope:
+            share_rope_cache(model)
+        try:
+            model = model.to(device)
+        except torch.cuda.OutOfMemoryError:
+            if before_place is None or attempt == tries:
+                raise
+            model = model.to("cpu")
+            torch.cuda.empty_cache()
+            print(f"[gpu] CUDA OOM while moving the weights (try {attempt}/{tries}); "
+                  f"back in RAM, waiting for VRAM again", flush=True)
+            continue
+        return _place(model, device, patches, adapter_dir)   # already on device: merge + rope
+    raise AssertionError("unreachable")
 
 
 def _place(model: Any, device: Any, patches: TuringPatches, adapter_dir: Optional[str]) -> Any:

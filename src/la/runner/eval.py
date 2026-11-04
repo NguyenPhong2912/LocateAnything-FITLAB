@@ -663,6 +663,9 @@ def main(argv: list[str] | None = None) -> int:
                 check_stop()
                 if not ok:
                     raise EvalAborted(f"{NO_VRAM} before model load")
+                if cfg.runtime.reserve_vram_gb > 0 and cfg.model.gpu_budget_gb is None:
+                    # grab before the move, not after: the shared GPU fills up within seconds
+                    gpu.reserve_vram(cfg.runtime.reserve_vram_gb, log=lambda m: _say(m, err=True))
 
         from la.model import load_model
         from la.turing import TuringPatches
