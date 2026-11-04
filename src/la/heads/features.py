@@ -25,6 +25,10 @@ class BoxBlock:
     bins: tuple[int, int, int, int]
     k: int                                     # position in the sample's box emission order
     group: int = -1                            # index of the <ref> unit before the box (-1: none)
+    # x0 (NTP, causal) row whose logits predict x1: the row of the <box> token itself, since
+    # targets[i] = x0[i + 1]. Rows ntp_row..ntp_row+3 predict x1, y1, x2, y2 teacher-forced on
+    # the GT prefix (including the earlier GT coordinates of this box). -1: no anchors.
+    ntp_row: int = -1
 
 
 def box_blocks(seq: TrainSequence) -> list[BoxBlock]:
@@ -38,7 +42,8 @@ def box_blocks(seq: TrainSequence) -> list[BoxBlock]:
         raise ValueError("sequence has no block kinds")
     out: list[BoxBlock] = []
     group, prev = -1, None
-    for start, kind in zip(seq.block_starts, seq.block_kinds):
+    anchors = seq.block_anchors or [None] * len(seq.block_starts)
+    for start, kind, anchor in zip(seq.block_starts, seq.block_kinds, anchors):
         if kind == "ref" and (seq.targets[start] == T.REF_START or prev != "ref"):
             group += 1
         prev = kind
@@ -49,7 +54,13 @@ def box_blocks(seq: TrainSequence) -> list[BoxBlock]:
                 or not all(T.is_coord(t) for t in tg[1:5]):
             raise ValueError(f"block at {start} is not <box> 4 coords </box>: {tg}")
         bins = tuple(T.coord_to_bin(t) for t in tg[1:5])
-        out.append(BoxBlock(row=start + 1, bins=bins, k=len(out), group=group))  # type: ignore[arg-type]
+        # The block's anchor is the x0 token before <box>; <box> sits at anchor + 1 and its
+        # NTP row predicts x1 (not the row of the x1 token, which predicts y1).
+        ntp_row = -1 if anchor is None else anchor + 1
+        if ntp_row >= 0 and seq.targets[ntp_row:ntp_row + 4] != list(tg[1:5]):
+            raise ValueError(f"NTP rows {ntp_row}..+3 do not predict the block's coordinates")
+        out.append(BoxBlock(row=start + 1, bins=bins, k=len(out), group=group,  # type: ignore[arg-type]
+                            ntp_row=ntp_row))
     return out
 
 

@@ -4,6 +4,8 @@
     python scripts/c3_extract.py --datasets SROIE HierText DocLayNet COCO --per-dataset 1500 \
         --split train --out "$SHARED/cache/c3/train_v1"
     python scripts/c3_extract.py <same args> --resume        # continue after a crash or kill
+    python scripts/c3_extract.py --split heldout --per-dataset 200 --ntp-window 8 --out ...
+                                                             # + NTP vs MTP coordinate logits
 
 For each official train sample (eval images dropped by file stem / page hash), builds the
 NTP + MTP training sequence with EVERY block kept, runs the frozen backbone once under the
@@ -15,6 +17,11 @@ Shards: <out>/shard_XXXXX.pt with
   k [N] int32 (emission index) · group [N] int32 (index of the <ref> unit before the box) ·
   sample [N] int32 (index into `samples`) · stock_correct (stock argmax slot hits) ·
   samples [{dataset, sample_id, cont, group: per box of the sample, in emission order}]
+  With --ntp-window R > 0, also (la.heads.streams.STREAM_KEYS), for s in mtp / ntp:
+  s_argmax [N, 4] int16 · s_win [N, 4, 2R+1] fp16 (coordinate log-probs centred on the MTP
+  argmax) · s_gt_lp [N, 4] fp32 · s_coord_mass [N, 4] fp16. The NTP rows are the x0 rows that
+  predict the box's coordinates (BoxBlock.ntp_row), from the same forward. Readers that do
+  not know these keys ignore them.
 and <out>/meta.json (format la.heads.features.SHARD_FORMAT): args, counts, the shard list,
 provenance (git commit + dirty flag, host, dtype, patches) and peak VRAM. It is written at
 start, after every shard ("complete": false) and at the end ("complete": true).
@@ -46,7 +53,9 @@ EVAL_DIRS = {"SROIE": "sroie", "HierText": "hiertext", "DocLayNet": "doclaynet",
 SHARD_RE = re.compile(r"^shard_(\d{5})\.pt$")
 # Args that decide what the shards hold: --resume refuses to continue under other values.
 CONTENT_ARGS = ("datasets", "per_dataset", "split", "heldout_frac", "split_seed", "seed", "order",
-                "max_seq_len")
+                "max_seq_len", "ntp_window")
+# Value of a content arg in a meta.json written before the arg existed.
+CONTENT_DEFAULTS = {"ntp_window": 0}
 OOM_WAIT_S = 30.0
 
 
@@ -145,7 +154,9 @@ def read_resume_state(out: str, args: dict) -> ResumeState:
     if old.get("format") != SHARD_FORMAT:
         raise SystemExit(f"{meta_p}: format {old.get('format')!r} != {SHARD_FORMAT!r}; use --overwrite")
     old_args = old.get("args") or {}
-    diff = {k: (old_args.get(k), args.get(k)) for k in CONTENT_ARGS if old_args.get(k) != args.get(k)}
+    def get(a: dict, k: str) -> Any:
+        return a.get(k, CONTENT_DEFAULTS.get(k))
+    diff = {k: (get(old_args, k), get(args, k)) for k in CONTENT_ARGS if get(old_args, k) != get(args, k)}
     if diff:
         raise SystemExit(f"--resume with other args than {meta_p} (old, new): {diff}")
     nums = [int(SHARD_RE.match(n).group(1)) for n in names]  # type: ignore[union-attr]
@@ -203,6 +214,9 @@ def main() -> int:
     ap.add_argument("--order", default="original", help="box order policy (la.train.order)")
     ap.add_argument("--max-seq-len", type=int, default=8192)
     ap.add_argument("--shard-size", type=int, default=20000, help="box records per shard")
+    ap.add_argument("--ntp-window", type=int, default=0,
+                    help="R > 0: also store NTP and MTP coordinate argmax, GT log-prob and a 2R+1 "
+                         "log-prob window around the MTP argmax (la.heads.streams); 0 = off")
     ap.add_argument("--out", required=True)
     mode = ap.add_mutually_exclusive_group()
     mode.add_argument("--resume", action="store_true",
@@ -210,6 +224,8 @@ def main() -> int:
     mode.add_argument("--overwrite", action="store_true",
                       help="delete the shards and meta.json already in --out")
     args = ap.parse_args()
+    if args.ntp_window < 0:
+        ap.error("--ntp-window must be >= 0")
 
     prepare_out(args.out, args.overwrite, args.resume)
     st = read_resume_state(args.out, vars(args)) if args.resume else ResumeState()
@@ -221,6 +237,7 @@ def main() -> int:
     from la.data.official import load_official, official_key
     from la.data.registry import data_dir
     from la.heads.features import SHARD_FORMAT, sample_boxes
+    from la.heads.streams import STREAM_KEYS, stream_records
     from la.model import load_model
     from la.runner import gpu
     from la.runner.rundir import git_info, now_iso, software_info, write_json_atomic
@@ -236,7 +253,8 @@ def main() -> int:
     if st.meta is None:
         meta: dict[str, Any] = {"format": SHARD_FORMAT, "complete": False, "args": vars(args),
                                 "started": now_iso(), **prov, "dtype": "float16",
-                                "patches": patches.to_json(), "hidden_size": None, "resumes": []}
+                                "patches": patches.to_json(), "hidden_size": None, "resumes": [],
+                                "ntp_window": args.ntp_window}
     else:
         # The first run's args and provenance stay on top; each resume is appended.
         meta = dict(st.meta)
@@ -278,6 +296,8 @@ def main() -> int:
     meta["hidden_size"] = int(w_coord.shape[1])
 
     buf: dict[str, list] = {"h": [], "bins": [], "cont": [], "k": [], "group": [], "sample": []}
+    if args.ntp_window > 0:
+        buf.update({k: [] for k in STREAM_KEYS})
     samples_meta: list[dict] = []
     buf_correct = 0
 
@@ -296,9 +316,10 @@ def main() -> int:
         buf_correct = 0
         save_meta(complete=False)
 
-    def forward(item, sb) -> tuple[Any, Any, int]:
-        """h [n, 4, D] fp16 and bins [n, 4] int16 on the CPU, and the stock slot hits. Every
-        GPU tensor of the forward is local, so an OOM releases them when the frame goes."""
+    def forward(item, sb) -> tuple[Any, Any, int, dict]:
+        """h [n, 4, D] fp16 and bins [n, 4] int16 on the CPU, the stock slot hits and (with
+        --ntp-window) the NTP/MTP stream records. Every GPU tensor of the forward is local,
+        so an OOM releases them when the frame goes."""
         dev = item.prepared.pixel_values.device
         with torch.no_grad():
             vit = vision_embeds(handle, item.prepared.pixel_values, item.prepared.image_grid_hws)
@@ -312,7 +333,14 @@ def main() -> int:
             h = hid[rows.unsqueeze(1) + torch.arange(4, device=dev)]          # [n, 4, D]
             bins = torch.tensor([b.bins for b in sb.blocks], device=dev)
             hit = int(((h @ w_coord.t()).argmax(-1) == bins).sum())
-        return h.to(torch.float16).cpu(), bins.to(torch.int16).cpu(), hit
+            extra: dict = {}
+            if args.ntp_window > 0:
+                ntp_rows = torch.tensor([b.ntp_row for b in sb.blocks], device=dev)
+                if bool((ntp_rows + 3 >= item.seq.x0_len).any()):
+                    raise RuntimeError("NTP row outside x0")
+                extra = stream_records(hid, w_coord, rows, ntp_rows, bins, args.ntp_window,
+                                       w_full=lm.lm_head.weight)
+        return h.to(torch.float16).cpu(), bins.to(torch.int16).cpu(), hit, extra
 
     def extract(name: str, s) -> tuple[str, Any]:
         """("ok", (sb, h, bins, hit)) or (reason, None); rebuilt from scratch on a retry."""
@@ -324,10 +352,10 @@ def main() -> int:
         sb = sample_boxes(s, item.seq, ans)
         if not sb.blocks:
             return "no_box", None
-        h, bins, hit = forward(item, sb)
+        h, bins, hit, extra = forward(item, sb)
         if not bool(torch.isfinite(h).all()):   # fp16 overflow: would poison the head's loss
             return "nonfinite", None
-        return "ok", (sb, h, bins, hit)
+        return "ok", (sb, h, bins, hit, extra)
 
     for name in args.datasets:
         leaks = eval_stems(data_dir(), name)
@@ -353,7 +381,7 @@ def main() -> int:
             if status != "ok":
                 c[status] += 1
                 continue
-            sb, h, bins, hit = payload
+            sb, h, bins, hit, extra = payload
             si = len(samples_meta)
             samples_meta.append({"dataset": name, "sample_id": s.sample_id, "cont": sb.cont,
                                  "group": sb.groups})
@@ -364,6 +392,8 @@ def main() -> int:
             buf["k"].append(torch.tensor([b.k for b in sb.blocks], dtype=torch.int32))
             buf["group"].append(torch.tensor(sb.groups, dtype=torch.int32))
             buf["sample"].append(torch.full((n,), si, dtype=torch.int32))
+            for key, v in extra.items():
+                buf[key].append(v)
             buf_correct += hit
             correct += hit
             c["used"] += 1
