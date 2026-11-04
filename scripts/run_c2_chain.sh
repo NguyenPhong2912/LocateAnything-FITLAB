@@ -21,7 +21,7 @@
 #   DRY=1 bash scripts/run_c2_chain.sh     # print the steps only
 #   bash scripts/c2_status.sh              # one-screen progress
 # Env: V2_EVAL_BEFORE (c2_ocr_gt_s1; empty = no v2 full eval), V2_SEEDS ("1 2": v2 train+select+eval after the v1 evals of V2_AFTER_SEED=1; empty = none), N_COCO (30), NEED_GB_PSEUDO (10), NEED_GB_SANITY (10), NEED_GB_SMOKE (12), NEED_GB_TRAIN (from smoke), VRAM_MARGIN_GB (1.5),
-#      NEED_GB_EVAL (9.5: resident eval peak 8.5 GB reserved + context), MAX_TRIES per step (20), ARMS ("c2_ocr c2_ocr_gt"), SEEDS ("0 1 2"),
+#      NEED_GB_EVAL (9.5: resident eval peak 8.5 GB reserved + context), MAX_TRIES per step (20), ARMS ("c2_ocr c2_ocr_gt"), SEEDS ("0 1"),
 #      GRAB (1: training arms preload the weights in RAM and grab the GPU as soon as it frees up),
 #      GRAB_POLL_S (5), GRAB_WAIT_MIN (1440).
 set -uo pipefail
@@ -32,7 +32,9 @@ export TMPDIR="${TMPDIR:-$PWD/runs/tmp}"; mkdir -p "$TMPDIR"
 export PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True
 MAX_TRIES=${MAX_TRIES:-20}
 ARMS=${ARMS:-"c2_ocr c2_ocr_gt"}
-SEEDS=${SEEDS:-"0 1 2"}
+# v1 seed 2 dropped (2026-11-04): v1 already loses to v2 (COCO regression); its ~1.5-2 GPU days
+# go to RefCOCOg and a second trained contribution. SEEDS="0 1 2" restores it.
+SEEDS=${SEEDS:-"0 1"}
 CKPT_DIR=$SHARED/cache/c2/ckpt
 STATE_DIR=$SHARED/cache/c2/chain_state; mkdir -p "$STATE_DIR" "$CKPT_DIR"
 STATUS=$STATE_DIR/STATUS
