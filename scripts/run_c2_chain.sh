@@ -347,6 +347,39 @@ c3_ntp_check() {
   return 0
 }
 
+# RefCOCOg no-regression evals (2026-11-04; configs/refcocog_stock.yaml, configs/c2_eval_refcocog.yaml,
+# 400 queries, ~1.2-1.8 h each): stock once, then each C2 v2 seed's selected_adapter. Same GRAB
+# handling and run dir bookkeeping as eval_run. REFCOCOG=0 disables.
+eval_ref() {  # eval_ref KEY CFG [P4_RUN_DIR SEED]
+  local key=$1 cfg=$2 trd=${3:-} seed=${4:-} f="$STATE_DIR/$1.run_dir" rd need=${NEED_GB_EVAL:-9.5}
+  if [ -n "$trd" ] && [ ! -d "$trd/train/seed$seed/selected_adapter" ]; then
+    log "$key: no selected_adapter in $trd; skipped"; return 0
+  fi
+  if [ -f "$f" ] && [ -d "$(cat "$f")" ]; then rd="$(cat "$f")"; else
+    rd="$(python -m la.runner.rundir create --job "$key")" || return 1
+    sed -e "s#\${P4_RUN_DIR}#$trd#" -e "s#\${SEED}#$seed#" "$cfg" > "$rd/config.yaml"
+    [ -z "$trd" ] || grep -q "train/seed$seed/selected_adapter\$" "$rd/config.yaml" \
+      || { echo "adapter not set in $rd/config.yaml" >&2; return 1; }
+    echo "$rd" > "$f"
+  fi
+  python - "$rd/config.yaml" "$need" "${GRAB_POLL_S:-5}" "${GRAB_WAIT_MIN:-1440}" <<'EOF2' || return 1
+import sys, yaml
+path, need, poll, wait = sys.argv[1], float(sys.argv[2]), float(sys.argv[3]), float(sys.argv[4])
+cfg = yaml.safe_load(open(path))
+cfg.setdefault("runtime", {}).update(min_free_vram_gb=need, vram_poll_s=poll, wait_free_vram_max_min=wait,
+                                     reserve_vram_gb=need)
+yaml.safe_dump(cfg, open(path, "w"), sort_keys=False)
+EOF2
+  LAST_LOG="$rd/log.txt"
+  if [ "$(cat "$rd/exit_code" 2>/dev/null)" = "0" ]; then log "$key: already done ($rd)"; return 0; fi
+  log "$key: run dir $rd"
+  bash scripts/run_eval.sh "$rd/config.yaml" --resume "$rd" --yes > "$rd/launcher.out" 2>&1 \
+    || { cat "$rd/launcher.out"; return 1; }
+  sleep 30
+  while [ ! -f "$rd/exit_code" ]; do sleep 60; done
+  return "$(cat "$rd/exit_code")"
+}
+
 # 5. the arms, seed by seed
 for seed in $SEEDS; do
   for job in $ARMS; do
@@ -358,6 +391,12 @@ for seed in $SEEDS; do
       train_arm "$job" "$seed" "$NEED_TRAIN"
   done
   if [ "$seed" = "1" ] && [ "${C3_NTP:-1}" = "1" ]; then c3_ntp_check; fi
+  # RefCOCOg verdict for v2 s0 early (stock + v2 s0, ~3 h), before the v1 seed-1 evals
+  if [ "$seed" = "1" ] && [ "${REFCOCOG:-1}" = "1" ]; then
+    step refcocog_stock 0 eval_ref refcocog_stock configs/refcocog_stock.yaml
+    step refcocog_c2_v2_s0 0 eval_ref refcocog_c2_v2_s0 configs/c2_eval_refcocog.yaml \
+      "$(cat "$V2_STATE/c2_v2_s0.run_dir" 2>/dev/null)" 0
+  fi
   for job in $ARMS; do
     step "eval_${job}_s$seed" "$([ "${GRAB:-1}" = "1" ] && echo 0 || echo "${NEED_GB_EVAL:-9.5}")" eval_arm "$job" "$seed"
   done
@@ -365,4 +404,13 @@ for seed in $SEEDS; do
     for s in ${V2_SEEDS-1 2}; do run_v2_seed "$s"; done
   fi
 done
+if [ "${REFCOCOG:-1}" = "1" ]; then
+  step refcocog_stock 0 eval_ref refcocog_stock configs/refcocog_stock.yaml
+  for s in 0 ${V2_SEEDS-1 2}; do
+    f="$V2_STATE/c2_v2_s$s.run_dir"
+    if [ -n "${DRY:-}" ] || [ -f "$f" ]; then
+      step "refcocog_c2_v2_s$s" 0 eval_ref "refcocog_c2_v2_s$s" configs/c2_eval_refcocog.yaml "$(cat "$f" 2>/dev/null)" "$s"
+    fi
+  done
+fi
 status "DONE: all arms and evals finished"
