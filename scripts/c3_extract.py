@@ -242,6 +242,9 @@ def main() -> int:
                          "vis_XXXXX.pt next to each shard (la.heads.visual; C3 v2 head)")
     ap.add_argument("--vis-pool", type=int, default=1,
                     help="with --visual-states: average-pool P x P merged tokens (1 = keep all)")
+    ap.add_argument("--max-consec-oom", type=int, default=5,
+                    help="after this many consecutive OOM-skipped samples, save and exit 3 "
+                         "(retryable; --resume re-tries the skipped samples)")
     ap.add_argument("--out", required=True)
     mode = ap.add_mutually_exclusive_group()
     mode.add_argument("--resume", action="store_true",
@@ -403,6 +406,7 @@ def main() -> int:
             return "nonfinite", None
         return "ok", (sb, h, bins, hit, extra, vis)
 
+    consec_oom = 0
     for name in args.datasets:
         leaks = eval_stems(data_dir(), name)
         allowed = split_file_ids(name)
@@ -422,7 +426,17 @@ def main() -> int:
                                      what=f"{name}/{s.sample_id}")
             if res is None:
                 c["oom"] += 1
+                consec_oom += 1
+                if consec_oom >= args.max_consec_oom:
+                    # the GPU is contended: stop instead of skipping (and losing) samples one by
+                    # one; exit 3 = retryable, --resume re-tries the skipped ones
+                    flush()
+                    save_meta(complete=False)
+                    print(f"[c3_extract] {consec_oom} consecutive OOMs at {name}; exit 3 (resume later)",
+                          flush=True)
+                    return 3
                 continue
+            consec_oom = 0
             status, payload = res
             if status != "ok":
                 c[status] += 1
