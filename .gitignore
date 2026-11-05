@@ -15,3 +15,7 @@ refs/
 cache/
 *.pdf
 .ipynb_checkpoints/
+
+# local tools and NFS/editor leftovers
+tools/
+.fuse_hidden*
