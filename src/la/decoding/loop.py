@@ -153,7 +153,10 @@ class _Loop:
 
 # --- stock-equivalent loop ---------------------------------------------------------------
 
-def _stock_loop(lp: _Loop, stats: DecodeStats) -> list[int]:
+def _stock_loop(lp: _Loop, stats: DecodeStats, on_draft: Optional[Any] = None) -> list[int]:
+    """Stock fast/hybrid/slow loop. `on_draft(outputs, out_type, toks) -> (out_type, toks)`,
+    if given, may replace an MTP draft before it is appended (C3b refinement,
+    la.decoding.refine); the cache is already truncated to the real tokens when it runs."""
     mode = lp.mode
     use_mtp = mode in ("fast", "hybrid")
     lp.history = []
@@ -163,6 +166,8 @@ def _stock_loop(lp: _Loop, stats: DecodeStats) -> list[int]:
         if use_mtp:
             stats.n_mtp_forward += 1
             out_type, toks = lp.draft(outputs.logits[:, -N_FUTURE:, :], mode)
+            if on_draft is not None:
+                out_type, toks = on_draft(outputs, out_type, toks)
             block = stats.blocks.setdefault(out_type, BlockCounts())
             block.drafted += 1
             block.accepted += 1

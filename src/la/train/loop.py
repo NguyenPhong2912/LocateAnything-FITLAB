@@ -23,6 +23,7 @@ import yaml
 from la.config import ModelCfg, PatchesCfg, build_dataclass, expand_env  # noqa: F401 (PatchesCfg re-export)
 from la.train.distill import DistillCfg, validate_distill  # C2 (train.distill, default off)
 from la.train.order import ORDER_POLICIES
+from la.train.refine import RefineCfg, validate_refine  # C3b (train.refine, default off)
 
 TRAIN_METRICS_SCHEMA = "la.train_metrics/1"
 MONITORS = {"heldout_loss": "min", "heldout_compat_f1_miou": "max"}
@@ -124,6 +125,7 @@ class TrainCfg:
     checkpoint: CheckpointCfg = field(default_factory=CheckpointCfg)
     resume: bool = True
     distill: DistillCfg = field(default_factory=DistillCfg)   # C2; default = plain GT training
+    refine: RefineCfg = field(default_factory=RefineCfg)      # C3b; default off
 
 
 @dataclass
@@ -235,6 +237,12 @@ def _validate(cfg: TrainConfig) -> None:
     if not cfg.runtime.vram_poll_s > 0 or cfg.runtime.reserve_vram_gb < 0:
         raise ValueError("runtime: vram_poll_s > 0 and reserve_vram_gb >= 0")
     validate_distill(t.distill)
+    validate_refine(t.refine)
+    if t.refine.enabled and not t.refine.joint and t.distill.kl_weight > 0:
+        raise ValueError("train.distill.kl_weight > 0 with train.refine needs refine.joint: true "
+                         "(the separate refine adapter never touches the NTP/MTP streams)")
+    if t.refine.enabled and any(m not in ("fast", "hybrid") for m in t.eval.gen_modes):
+        raise ValueError("train.refine: eval.gen_modes must be fast/hybrid (refine decoding)")
 
 
 def _plain(obj: Any) -> Any:
@@ -579,11 +587,23 @@ class _Model:
         from la.train.lora import attach_lora
         from la.train.mask import install_training_mask
         self.cfg = cfg
+        self.seed = seed
+        self.refine_epoch = -1               # C3b: per-epoch refine corruption draw (-1 = held-out)
+        self.refine_switch = None
         self.handle = _load_handle(cfg)
         self.uninstall_mask = install_training_mask(self.handle)
         lm = self.handle.model.language_model
         self.peft_lm = None
-        if attach:
+        if attach and cfg.train.refine.enabled:
+            from la.train.gated_lora import attach_switchable_lora   # C3b: LoRA only in the refine pass
+            lc = cfg.train.lora
+            self.peft_lm, self.refine_switch = attach_switchable_lora(self.handle, lc.r, lc.alpha,
+                                                                      lc.dropout, lc.targets, seed)
+            if cfg.train.refine.joint:       # one adapter for C2 + C3b: active in every pass
+                self.refine_switch.locked_on = True
+                self.refine_switch.on = True
+            lm = self.handle.model.language_model
+        elif attach:
             lc = cfg.train.lora
             self.peft_lm = attach_lora(self.handle, lc.r, lc.alpha, lc.dropout, lc.targets, seed,
                                        backend=lc.backend)
@@ -622,6 +642,36 @@ class _Model:
     def loss(self, item: Any) -> Any:
         from la.train.forward import train_step_forward
         dc = self.cfg.train.distill
+        rc = self.cfg.train.refine
+        if self.refine_switch is not None:   # C3b: stock prefix + drafts, LoRA refine pass
+            import random as _random
+            from la.train.dataset import stable_seed
+            from la.train.refine_step import refine_step_forward
+            rng = _random.Random(stable_seed("refine", self.seed, self.refine_epoch,
+                                             item.sample.dataset, item.sample.sample_id))
+            batch = self.batch(item)
+            with self.autocast():
+                ref = refine_step_forward(self.handle, self.peft_lm, self.refine_switch, batch,
+                                          item.seq, rc, rng, ce_chunk=self.cfg.train.ce_chunk)
+            if not rc.joint:
+                return ref
+            # joint C2+C3b: the C2 loss of the same sample (training-mask forward) + w * refine
+            with self.autocast():
+                if dc.kl_weight > 0:
+                    from la.train.distill import distill_step_forward
+                    out = distill_step_forward(self.handle, self.peft_lm, batch,
+                                               ce_chunk=self.cfg.train.ce_chunk,
+                                               mtp_weight=self.cfg.train.mtp_loss_weight,
+                                               kl_weight=dc.kl_weight, kl_tau=dc.kl_tau,
+                                               kl_kinds=dc.kl_kinds, kl_chunk=dc.kl_chunk,
+                                               kl_coords_only=dc.kl_coords_only)
+                else:
+                    out = train_step_forward(self.handle, self.peft_lm, batch,
+                                             ce_chunk=self.cfg.train.ce_chunk,
+                                             mtp_weight=self.cfg.train.mtp_loss_weight)
+            out.loss = out.loss + rc.loss_weight * ref.loss
+            out.refine = ref.refine                              # type: ignore[attr-defined]
+            return out
         if dc.kl_weight > 0:                 # C2 ablation: + KL(p_NTP || p_MTP) in the same forward
             from la.train.distill import distill_step_forward
             with self.autocast():
@@ -629,7 +679,8 @@ class _Model:
                                             ce_chunk=self.cfg.train.ce_chunk,
                                             mtp_weight=self.cfg.train.mtp_loss_weight,
                                             kl_weight=dc.kl_weight, kl_tau=dc.kl_tau,
-                                            kl_kinds=dc.kl_kinds, kl_chunk=dc.kl_chunk)
+                                            kl_kinds=dc.kl_kinds, kl_chunk=dc.kl_chunk,
+                                            kl_coords_only=dc.kl_coords_only)
         with self.autocast():
             return train_step_forward(self.handle, self.peft_lm, self.batch(item),
                                       ce_chunk=self.cfg.train.ce_chunk,
@@ -665,7 +716,16 @@ def _mean_loss(outs: Sequence[Any]) -> dict:
             "mtp_by_offset": [m([o.mtp_by_offset[j] for o in outs]) for j in range(6)],
             "mtp_by_kind": {k: m([o.mtp_by_kind.get(k, math.nan) for o in outs]) for k in kinds},
             "kl": m([getattr(o, "kl", None) for o in outs]),     # C2 ablation; None otherwise
+            "refine": _refine_summary(outs),                    # C3b; None otherwise
             "n": len(outs)}
+
+
+def _refine_summary(outs: Sequence[Any]) -> Optional[dict]:
+    st = [o.refine for o in outs if getattr(o, "refine", None) is not None]
+    if not st:
+        return None
+    from la.train.refine_step import merge_refine_stats
+    return merge_refine_stats(st)
 
 
 def _heldout_loss(mdl: _Model, data: _Data, builder: Any, seed: int, epoch: int) -> dict:
@@ -673,6 +733,7 @@ def _heldout_loss(mdl: _Model, data: _Data, builder: Any, seed: int, epoch: int)
     from la.train.dataset import sample_rng
     from la.train.lora import lora_dropout_off
     outs = []
+    prev_refine_epoch, mdl.refine_epoch = mdl.refine_epoch, -1     # fixed C3b draw on held-out
     with torch.no_grad(), lora_dropout_off(mdl.peft_lm):
         for key in data.heldout_loss:
             s = data.samples[key]
@@ -688,6 +749,7 @@ def _heldout_loss(mdl: _Model, data: _Data, builder: Any, seed: int, epoch: int)
                 item = None
                 _empty_cache()
                 _log(f"heldout OOM, skipped {key}")
+    mdl.refine_epoch = prev_refine_epoch
     return _mean_loss(outs)
 
 
@@ -697,23 +759,29 @@ def _gen_eval(mdl: _Model, data: _Data, run_dir: str, seed: int, epoch: int) -> 
     from la.schemas import GenParams
     from la.train.lora import generation_view
     ev = mdl.cfg.train.eval
+    # C3b: held-out generation through the refine decoder (stock drafts + the LoRA refine pass
+    # of the training model); the stock variant alone would not see the adapter at all.
+    vname, build = "stock", None
+    if mdl.refine_switch is not None:
+        from la.decoding.refine import RefineDecodeCfg, refine_builder
+        vname, build = "refine", refine_builder({"refine": RefineDecodeCfg()})
     runs = []
     for mode in ev.gen_modes:
         if ev.gen_greedy:
-            runs.append(RunSpec(mode=mode, variant="stock", seed=None, greedy=True, pass_idx=0,
+            runs.append(RunSpec(mode=mode, variant=vname, seed=None, greedy=True, pass_idx=0,
                                 gen=GenParams(mode=mode, temperature=0.0)))
         for s in ev.gen_seeds:
-            runs.append(RunSpec(mode=mode, variant="stock", seed=int(s), greedy=False, pass_idx=0,
+            runs.append(RunSpec(mode=mode, variant=vname, seed=int(s), greedy=False, pass_idx=0,
                                 gen=GenParams(mode=mode)))
     out_dir = _heldout_eval_dir(run_dir, seed, epoch)
     shutil.rmtree(out_dir, ignore_errors=True)        # never mix with a crashed attempt's preds
     os.makedirs(out_dir)
     samples = [data.samples[k] for k in data.heldout_gen]
     with generation_view(mdl.handle, mdl.peft_lm) as h:
-        metrics = evaluate(h, samples, runs, {"stock": VariantCfg()}, out_dir,
+        metrics = evaluate(h, samples, runs, {vname: VariantCfg(name=vname)}, out_dir,
                            prompt_style=mdl.cfg.data.prompt_style, short_side=mdl.cfg.data.short_side,
                            adapter=f"seed{seed}_epoch{epoch}", resume=False,
-                           min_free_vram_gb=0.0, wait_free_vram_max_min=0.0)
+                           min_free_vram_gb=0.0, wait_free_vram_max_min=0.0, _build_decoder=build)
     return extract_heldout_metrics(metrics)
 
 
@@ -880,6 +948,7 @@ def _train_seed(cfg: TrainConfig, run_dir: str, seed: int, data: _Data) -> dict:
         ep_losses: list[float] = []
         n_dropped = n_oom = 0
         oom_keys: list[str] = []
+        mdl.refine_epoch = epoch
         for g0 in range(0, len(order), t.grad_accum):
             group = order[g0:g0 + t.grad_accum]
             t_step = time.time()
@@ -937,7 +1006,7 @@ def _train_seed(cfg: TrainConfig, run_dir: str, seed: int, data: _Data) -> dict:
                 "epoch": epoch, "step": g0 // t.grad_accum, "opt_step": opt_step, "loss": ml["loss"],
                 "ntp": ml["ntp"], "mtp": ml["mtp"], "mtp_by_offset": ml["mtp_by_offset"], "lr": lr,
                 "grad_norm": gnorm, "scale": scale_before, "skipped": bool(skipped),
-                "kl": ml["kl"], "n_samples": len(outs), "seq_len": max(seq_lens), "t_step_s": round(time.time() - t_step, 3),
+                "kl": ml["kl"], "refine": ml["refine"], "n_samples": len(outs), "seq_len": max(seq_lens), "t_step_s": round(time.time() - t_step, 3),
                 "peak_mb": (torch.cuda.max_memory_allocated() / 2**20) if torch.cuda.is_available() else None})
         rec: dict[str, Any] = {"epoch": epoch, "train_loss": statistics.fmean(ep_losses) if ep_losses else None,
                                "heldout_loss": None, "heldout_ntp": None, "heldout_mtp": None,
@@ -951,6 +1020,8 @@ def _train_seed(cfg: TrainConfig, run_dir: str, seed: int, data: _Data) -> dict:
         if (epoch + 1) % t.eval.loss_every_epochs == 0:
             hl = _heldout_loss(mdl, data, builder, seed, epoch)
             rec.update(heldout_loss=hl["loss"], heldout_ntp=hl["ntp"], heldout_mtp=hl["mtp"])
+            if hl.get("refine") is not None:
+                rec["heldout_refine"] = hl["refine"]
             if es.monitor == "heldout_loss":
                 monitor_val, evaluated = hl["loss"], True
         if (epoch + 1) % t.eval.gen_every_epochs == 0 or epoch == t.epochs - 1:

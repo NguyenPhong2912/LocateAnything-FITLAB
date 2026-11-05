@@ -66,6 +66,7 @@ class DistillCfg:
     kl_tau: float = 1.0
     kl_kinds: tuple[str, ...] = ("box", "ref")  # block kinds whose rows get the KL term
     kl_chunk: int = 256
+    kl_coords_only: bool = False                # C3b ablation: KL only on rows whose target is a coordinate
 
 
 def distill_enabled(d: DistillCfg) -> bool:
@@ -590,10 +591,13 @@ class _KlInfo:
 
 def distill_step_forward(handle: Any, peft_lm: Any, batch: dict, ce_chunk: int = 512,
                          mtp_weight: float = 1.0, kl_weight: float = 0.0, kl_tau: float = 1.0,
-                         kl_kinds: Sequence[str] = ("box", "ref"), kl_chunk: int = 256) -> Any:
+                         kl_kinds: Sequence[str] = ("box", "ref"), kl_chunk: int = 256,
+                         kl_coords_only: bool = False) -> Any:
     """`la.train.forward.train_step_forward` + `kl_weight * mean KL(p_NTP || p_MTP)`.
 
     Returns a LossOut with two extra attributes: `kl` (float, nan without pairs) and `n_kl`.
+    kl_coords_only keeps only the pairs whose target token is a coordinate (the C3b
+    "plain distillation" ablation: coordinate-only, high-weight KL(NTP || MTP)).
     The LM forward is the same as train_step_forward's (kept in sync by hand).
     """
     from la.train.forward import chunked_ce, reduce_losses, vision_embeds
@@ -621,6 +625,10 @@ def distill_step_forward(handle: Any, peft_lm: Any, batch: dict, ce_chunk: int =
     if kl_weight > 0:
         xr, mr = ntp_mtp_pairs(batch["position_ids"][0].tolist(), tgt.tolist(), int(batch["x0_len"]),
                                batch.get("block_starts") or [], batch.get("block_kinds") or [], kl_kinds)
+        if kl_coords_only:
+            tl = tgt.tolist()
+            keep = [i for i, r in enumerate(mr) if T.is_coord(int(tl[r]))]
+            xr, mr = [xr[i] for i in keep], [mr[i] for i in keep]
         if mr:
             kl = kl_ntp_to_mtp(h, lm.lm_head.weight, xr, mr, chunk=kl_chunk, tau=kl_tau).mean()
             res.loss = res.loss + kl_weight * kl
