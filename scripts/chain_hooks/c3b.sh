@@ -30,7 +30,7 @@ c3b_train() {  # c3b_train KEY JOB [--smoke]
   if [ "$(cat "$rd/exit_code" 2>/dev/null)" = "0" ]; then log "$1: already done ($rd)"; return 0; fi
   rm -f "$rd/exit_code"
   log "$1: run dir $rd"
-  python scripts/train.py --run-dir "$rd" $3 2>&1 | tee -a "$rd/log.txt"
+  python scripts/train.py --run-dir "$rd" ${3:-} 2>&1 | tee -a "$rd/log.txt"
   local rc=${PIPESTATUS[0]}
   echo "$rc" > "$rd/exit_code"
   return "$rc"
