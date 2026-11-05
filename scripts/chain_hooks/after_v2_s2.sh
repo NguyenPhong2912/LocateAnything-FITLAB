@@ -3,6 +3,10 @@ if [ ! -f "$SHARED/cache/c3/v2_done" ]; then
   . scripts/chain_hooks/after_v2_s1.sh
 fi
 
+# C3b smoke + train s0 + held-out check (Phong 2026-11-05: before the diagnostic eval below).
+# Own subshell: a failed C3b step (step -> fail -> exit) must not skip the diagnostic eval.
+( . scripts/chain_hooks/c3b.sh ) || log "c3b hook failed (rc $?); continuing"
+
 # Diagnostic full bal eval of C2 v2 seed 1, epoch 1 (Phong 2026-11-05). Seed 1 failed the COCO
 # guard on 30 images (ep1 fast -1.3); this measures the real COCO/OCR effect on bal. NOT a
 # selected adapter: report it as "failed the guard", never as a v2 seed result.
