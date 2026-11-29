@@ -1,0 +1,498 @@
+<title>LocateAnything trên RTX 6000</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Be+Vietnam+Pro:wght@400;500;600;700&family=JetBrains+Mono:wght@400;600&display=swap">
+<style>
+/* Layout: a lab bench. Header with run facts, then the image viewer (the demo itself), then the evidence (vs paper, IoU curves, setup). */
+:root {
+  --bg: #f5f6f8;
+  --panel: #ffffff;
+  --ink: #1c2230;
+  --ink-2: #4a5263;
+  --muted: #7a8293;
+  --line: #dfe2e8;
+  --soft: #eceef2;
+  --fast: #14996b;
+  --hybrid: #2a78d6;
+  --slow: #d9571f;
+  --ok: #2a78d6;
+  --bad: #eb6834;
+  --gt: #1c2230;
+  --tok-ref: #8a5a00;
+  --tok-box: #2a78d6;
+  --tok-num: #14996b;
+  --f-body: "Be Vietnam Pro", "Segoe UI", system-ui, sans-serif;
+  --f-mono: "JetBrains Mono", ui-monospace, "SFMono-Regular", Menlo, monospace;
+  --r: 8px;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    color-scheme: dark;
+    --bg: #12151b; --panel: #1a1e26; --ink: #e7eaf0; --ink-2: #b4bac6; --muted: #8890a0;
+    --line: #2c323d; --soft: #222731; --fast: #2fc48d; --hybrid: #4d93e8; --slow: #f07d47;
+    --ok: #4d93e8; --bad: #f07d47; --gt: #e7eaf0; --tok-ref: #e2b450; --tok-box: #6aa8f0; --tok-num: #4fd1a0;
+  }
+}
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --bg: #12151b; --panel: #1a1e26; --ink: #e7eaf0; --ink-2: #b4bac6; --muted: #8890a0;
+  --line: #2c323d; --soft: #222731; --fast: #2fc48d; --hybrid: #4d93e8; --slow: #f07d47;
+  --ok: #4d93e8; --bad: #f07d47; --gt: #e7eaf0; --tok-ref: #e2b450; --tok-box: #6aa8f0; --tok-num: #4fd1a0;
+}
+* { box-sizing: border-box; }
+body {
+  background: var(--bg); color: var(--ink); font-family: var(--f-body); font-size: 15px; line-height: 1.55;
+  padding-left: max(16px, env(safe-area-inset-left, 0px)); padding-right: max(16px, env(safe-area-inset-right, 0px));
+  padding-block: 28px 56px;
+}
+.wrap { max-width: 1240px; margin: 0 auto; display: flex; flex-direction: column; gap: 40px; }
+h1, h2, h3 { text-wrap: balance; margin: 0; letter-spacing: -0.01em; }
+h1 { font-size: clamp(26px, 3.4vw, 38px); font-weight: 700; line-height: 1.15; }
+h2 { font-size: 21px; font-weight: 700; }
+h3 { font-size: 15px; font-weight: 600; }
+p { margin: 0; max-width: 68ch; color: var(--ink-2); }
+.eyebrow { font: 600 11.5px/1 var(--f-mono); letter-spacing: 0.08em; text-transform: uppercase; color: var(--muted); }
+.mono { font-family: var(--f-mono); }
+.num { font-variant-numeric: tabular-nums; }
+header { display: flex; flex-direction: column; gap: 14px; }
+.facts { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 1px; background: var(--line);
+  border: 1px solid var(--line); border-radius: var(--r); overflow: hidden; margin-top: 8px; }
+.fact { background: var(--panel); padding: 14px 16px; display: flex; flex-direction: column; gap: 4px; }
+.fact b { font: 600 22px/1.1 var(--f-mono); font-variant-numeric: tabular-nums; }
+.fact span { font-size: 12.5px; color: var(--muted); line-height: 1.35; }
+section { display: flex; flex-direction: column; gap: 14px; }
+.sec-head { display: flex; flex-direction: column; gap: 6px; }
+
+/* controls */
+.controls { display: flex; flex-wrap: wrap; gap: 10px 18px; align-items: center; }
+.seg { display: inline-flex; border: 1px solid var(--line); border-radius: 999px; background: var(--panel); padding: 3px; gap: 2px; flex-wrap: wrap; }
+.seg button { font: 500 13px/1 var(--f-body); color: var(--ink-2); background: none; border: 0; border-radius: 999px;
+  padding: 7px 12px; cursor: pointer; }
+.seg button:hover { color: var(--ink); background: var(--soft); }
+.seg button[aria-pressed="true"] { background: var(--ink); color: var(--bg); }
+button:focus-visible, input:focus-visible { outline: 2px solid var(--hybrid); outline-offset: 2px; }
+.check { display: inline-flex; gap: 6px; align-items: center; font-size: 13px; color: var(--ink-2); cursor: pointer; }
+.ctl-label { font-size: 12px; color: var(--muted); margin-right: 2px; }
+
+/* viewer */
+.bench { display: grid; grid-template-columns: 1fr; gap: 14px; }
+.panels { display: grid; gap: 12px; grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.panels.single { grid-template-columns: minmax(0, 1fr); }
+.pane { background: var(--panel); border: 1px solid var(--line); border-radius: var(--r); display: flex; flex-direction: column; min-width: 0; }
+.pane-head { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; padding: 10px 12px 8px; flex-wrap: wrap; }
+.mode-tag { display: inline-flex; align-items: center; gap: 7px; font-weight: 600; font-size: 14px; }
+.mode-tag i { width: 10px; height: 10px; border-radius: 3px; display: inline-block; }
+.mode-sub { font-size: 11.5px; color: var(--muted); font-weight: 400; }
+.f1 { font: 600 20px/1 var(--f-mono); font-variant-numeric: tabular-nums; }
+.f1 small { font: 400 11px var(--f-body); color: var(--muted); margin-left: 3px; }
+.stage { position: relative; background: var(--soft); display: flex; justify-content: center; }
+.stage svg { display: block; width: 100%; height: auto; max-height: 74vh; }
+.panels:not(.single) .stage svg { max-height: 62vh; }
+.stats { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); border-top: 1px solid var(--line); }
+.stats div { padding: 8px 10px; display: flex; flex-direction: column; gap: 1px; border-right: 1px solid var(--line); min-width: 0; }
+.stats div:last-child { border-right: 0; }
+.stats b { font: 600 14px/1.2 var(--f-mono); font-variant-numeric: tabular-nums; }
+.stats span { font-size: 11px; color: var(--muted); line-height: 1.25; }
+.raw { border-top: 1px solid var(--line); padding: 10px 12px; font: 12px/1.55 var(--f-mono); color: var(--ink-2);
+  max-height: 150px; overflow: auto; word-break: break-all; }
+.raw .r { color: var(--tok-ref); } .raw .b { color: var(--tok-box); font-weight: 600; } .raw .n { color: var(--tok-num); }
+.note-row { display: flex; flex-wrap: wrap; gap: 8px 20px; align-items: center; font-size: 12.5px; color: var(--muted); }
+.key { display: inline-flex; align-items: center; gap: 6px; }
+.key svg { width: 22px; height: 12px; }
+.callout { background: var(--panel); border: 1px solid var(--line); border-radius: var(--r); padding: 12px 14px; font-size: 14px; color: var(--ink-2); }
+.callout strong { color: var(--ink); }
+.prompt { font: 12.5px/1.5 var(--f-mono); color: var(--ink-2); }
+.prompt b { color: var(--muted); font-weight: 400; }
+.thumbs { display: flex; gap: 8px; flex-wrap: wrap; }
+.thumb { border: 1px solid var(--line); background: var(--panel); border-radius: 6px; padding: 4px; cursor: pointer; display: flex; gap: 8px; align-items: center; font-size: 12px; color: var(--ink-2); text-align: left; }
+.thumb img { width: 46px; height: 46px; object-fit: cover; border-radius: 4px; display: block; }
+.thumb[aria-pressed="true"] { border-color: var(--ink); box-shadow: 0 0 0 1px var(--ink); color: var(--ink); }
+.thumb span { display: flex; flex-direction: column; padding-right: 6px; line-height: 1.3; }
+.thumb em { font-style: normal; color: var(--muted); font-size: 11px; }
+
+/* charts */
+.two { display: grid; grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr); gap: 16px; align-items: start; }
+.card { background: var(--panel); border: 1px solid var(--line); border-radius: var(--r); padding: 16px; display: flex; flex-direction: column; gap: 12px; min-width: 0; }
+.chart { width: 100%; overflow-x: auto; }
+.chart svg { display: block; width: 100%; height: auto; min-width: 420px; }
+.chart text { fill: var(--muted); font-family: var(--f-body); font-size: 11px; }
+.chart .lab { fill: var(--ink); font-weight: 600; font-size: 12px; }
+.chart .grid { stroke: var(--line); stroke-width: 1; }
+.chart .axis { stroke: var(--muted); stroke-width: 1; }
+.legend { display: flex; gap: 6px 16px; flex-wrap: wrap; font-size: 12.5px; color: var(--ink-2); }
+.legend span { display: inline-flex; align-items: center; gap: 6px; }
+.legend i { width: 12px; height: 12px; border-radius: 3px; display: inline-block; }
+.legend .tick { width: 3px; height: 14px; background: var(--ink); border-radius: 1px; }
+table { border-collapse: collapse; width: 100%; font-size: 13.5px; }
+th, td { text-align: left; padding: 7px 10px; border-bottom: 1px solid var(--line); vertical-align: top; }
+th { font-size: 11.5px; color: var(--muted); font-weight: 600; letter-spacing: 0.04em; text-transform: uppercase; }
+td.n, th.n { text-align: right; font-family: var(--f-mono); font-variant-numeric: tabular-nums; }
+.tbl { overflow-x: auto; }
+.setup { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 16px; }
+.setup ul { margin: 0; padding-left: 18px; color: var(--ink-2); font-size: 14px; display: flex; flex-direction: column; gap: 5px; }
+.setup h3 { margin-bottom: 8px; }
+.tip { position: fixed; pointer-events: none; z-index: 20; background: var(--ink); color: var(--bg); font-size: 12.5px; line-height: 1.4;
+  padding: 7px 10px; border-radius: 6px; max-width: 320px; box-shadow: 0 4px 16px rgba(0,0,0,.18); }
+.tip b { font-family: var(--f-mono); }
+footer { font-size: 12.5px; color: var(--muted); border-top: 1px solid var(--line); padding-top: 16px; display: flex; flex-direction: column; gap: 6px; }
+@media (max-width: 900px) {
+  .panels { grid-template-columns: minmax(0, 1fr); }
+  .two { grid-template-columns: minmax(0, 1fr); }
+}
+@media (max-width: 480px) {
+  .stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .stats div:nth-child(2) { border-right: 0; }
+  .stats div:nth-child(-n+2) { border-bottom: 1px solid var(--line); }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .stage rect.p { transition: opacity .15s; }
+}
+</style>
+
+<div class="wrap">
+  <header>
+    <div class="eyebrow">Đồ án · Tái hiện LocateAnything-3B (arXiv:2605.27365)</div>
+    <h1>LocateAnything-3B chạy trên một GPU Turing 24 GB</h1>
+    <p>Chọn một ảnh để xem model khoanh vùng theo ba cách giải mã. <b>fast</b> đoán 6 token mỗi lượt forward, <b>slow</b> sinh từng token một, còn <b>hybrid</b> đoán theo block nhưng quay về sinh từng token khi block không chắc chắn. Mọi box trong trang là output thật của model, lấy từ lần chạy greedy trong đợt đánh giá chính của nhóm.</p>
+    <div class="facts">
+      <div class="fact"><b>12/12</b><span>cặp (tập, mode) lệch ≤ 1.7 điểm F1@mIoU so với Bảng 12 của paper</span></div>
+      <div class="fact"><b>0.9</b><span>điểm lệch trung bình tuyệt đối trên 4 tập so được</span></div>
+      <div class="fact"><b>7.4 GB</b><span>VRAM đỉnh ở fp16 (fp32 cần 14.7 GB); fp16 khớp fp32 ở 99.4% số box</span></div>
+      <div class="fact"><b>≈54 h</b><span>giờ GPU Quadro RTX 6000 cho toàn bộ phần tái hiện</span></div>
+    </div>
+  </header>
+
+  <section id="demo">
+    <div class="sec-head">
+      <div class="eyebrow">Demo</div>
+      <h2>Xem từng ảnh</h2>
+    </div>
+    <div class="controls">
+      <div><span class="ctl-label">Tập dữ liệu</span> <div class="seg" id="ds-seg" role="group" aria-label="Tập dữ liệu"></div></div>
+      <div><span class="ctl-label">Hiển thị</span> <div class="seg" id="view-seg" role="group" aria-label="Chế độ xem"></div></div>
+      <label class="check" for="gt-toggle"><input type="checkbox" id="gt-toggle"> Hiện nhãn gốc (GT)</label>
+    </div>
+    <div class="thumbs" id="thumbs"></div>
+    <div class="callout" id="story"></div>
+    <div class="prompt" id="prompt"></div>
+    <div class="panels" id="panels"></div>
+    <div class="note-row">
+      <span class="key"><svg viewBox="0 0 22 12" aria-hidden="true"><rect x="1" y="1" width="20" height="10" fill="none" stroke="var(--ok)" stroke-width="2"/></svg>box khớp nhãn gốc (IoU ≥ 0.5)</span>
+      <span class="key"><svg viewBox="0 0 22 12" aria-hidden="true"><rect x="1" y="1" width="20" height="10" fill="none" stroke="var(--bad)" stroke-width="2" stroke-dasharray="4 2"/></svg>box sai hoặc thừa</span>
+      <span class="key"><svg viewBox="0 0 22 12" aria-hidden="true"><rect x="1" y="1" width="20" height="10" fill="none" stroke="var(--gt)" stroke-width="1" stroke-dasharray="2 2"/></svg>nhãn gốc</span>
+      <span>Rê chuột lên box để xem nhãn model sinh ra.</span>
+    </div>
+  </section>
+
+  <section id="paper">
+    <div class="sec-head">
+      <div class="eyebrow">Kết quả</div>
+      <h2>So với Bảng 12 của paper</h2>
+      <p>F1@mIoU (trung bình F1 ở IoU 0.5 đến 0.95), trung bình 3 seed lấy mẫu trên 50 ảnh mỗi tập. Paper đo trên H100, bf16 và toàn bộ tập; nhóm đo trên Quadro RTX 6000, fp16.</p>
+    </div>
+    <div class="two">
+      <div class="card">
+        <div class="legend">
+          <span><i style="background:var(--fast)"></i>fast</span>
+          <span><i style="background:var(--hybrid)"></i>hybrid</span>
+          <span><i style="background:var(--slow)"></i>slow</span>
+          <span><i class="tick"></i>số của paper</span>
+          <span>chấm: nhóm đo, vạch ngang: ± 1 std</span>
+          <span>* COCO chỉ 50 ảnh, không so trực tiếp</span>
+        </div>
+        <div class="chart" id="dot"></div>
+      </div>
+      <div class="card">
+        <div style="display:flex;justify-content:space-between;gap:10px;flex-wrap:wrap;align-items:center">
+          <h3>F1 theo ngưỡng IoU</h3>
+          <div class="seg" id="curve-seg" role="group" aria-label="Tập cho đường IoU"></div>
+        </div>
+        <div class="legend">
+          <span><i style="background:var(--fast)"></i>fast</span>
+          <span><i style="background:var(--hybrid)"></i>hybrid</span>
+          <span><i style="background:var(--slow)"></i>slow</span>
+        </div>
+        <div class="chart" id="curve"></div>
+        <p style="font-size:13px">Trên SROIE và HierText, hybrid trùng với fast. Mã của model không kiểm tra lại block chữ, nên với OCR hybrid gần như không bao giờ quay về sinh từng token.</p>
+      </div>
+    </div>
+    <div class="card tbl">
+      <table id="tbl">
+        <thead><tr><th>Tập</th><th>Mode</th><th class="n">Nhóm (mean ± std)</th><th class="n">Greedy</th><th class="n">Paper</th><th class="n">Lệch</th></tr></thead>
+        <tbody></tbody>
+      </table>
+    </div>
+  </section>
+
+  <section id="setup">
+    <div class="sec-head">
+      <div class="eyebrow">Thiết lập</div>
+      <h2>Cách nhóm chạy lại</h2>
+    </div>
+    <div class="setup">
+      <div class="card"><h3>Phần cứng và phần mềm</h3><ul>
+        <li>1× Quadro RTX 6000 24 GB (Turing, sm_75), dùng chung với job khác</li>
+        <li>torch 2.10 + CUDA 12.8, transformers 4.57.1</li>
+        <li>fp16, attention PyTorch SDPA (không có bf16, flash-attn trên Turing)</li>
+      </ul></div>
+      <div class="card"><h3>Các chỗ vá cho Turing</h3><ul>
+        <li>ViT chạy SDPA theo từng ảnh thay cho MagiAttention</li>
+        <li>lm_head chỉ tính 6 hàng cuối, giảm VRAM khi prefill</li>
+        <li>RoPE dùng chung giữa các lớp</li>
+        <li>offload một phần khi GPU còn ít chỗ (kết quả số học không đổi)</li>
+      </ul></div>
+      <div class="card"><h3>Giao thức đánh giá</h3><ul>
+        <li>50 ảnh mỗi tập, lấy phân tầng (tập con <span class="mono">bal</span>)</li>
+        <li>3 seed lấy mẫu (temperature 0.7, top_p 0.9, repetition_penalty 1.1) và 1 lần greedy</li>
+        <li>F1@mIoU theo cách tính của LA-eval</li>
+        <li>max_new_tokens 8192</li>
+      </ul></div>
+    </div>
+  </section>
+
+  <footer>
+    <span>COCO chỉ có 50 ảnh trong khi paper dùng 4952 ảnh, nên điểm COCO cao hơn paper khoảng 22 điểm và không so trực tiếp được.</span>
+    <span>Thời gian giải mã trong demo đo trên GPU dùng chung, có lúc offload. Chỉ nên so tương đối giữa các mode trên cùng ảnh, không so với số H100 của paper.</span>
+    <span>Nguồn: run <span class="mono">20261029-1923_p1_bal</span>, máy coder-2474802010304. Trọng số theo license NVIDIA, chỉ dùng cho nghiên cứu phi thương mại.</span>
+  </footer>
+</div>
+<div class="tip" id="tip" hidden></div>
+
+<script>
+const DATA = __DATA__;
+const MODES = ['fast', 'hybrid', 'slow'];
+const MODE_SUB = { fast: 'MTP · 6 token/forward', hybrid: 'MTP, quay về AR khi lưỡng lự', slow: 'AR · 1 token/forward' };
+const DS = ['SROIE', 'HierText', 'DocLayNet', 'Dense200', 'COCO'];
+const DS_SUB = { SROIE: 'OCR hóa đơn', HierText: 'OCR ảnh thật', DocLayNet: 'bố cục tài liệu', Dense200: 'vật thể dày đặc', COCO: 'phát hiện vật thể' };
+const STORY = {
+  'SROIE:gap': 'Hóa đơn có hàng chục dòng chữ thẳng hàng. Ở greedy, <strong>fast</strong> dừng sau 3 box. <strong>hybrid</strong> không cứu được vì block chữ không bao giờ quay về AR. <strong>slow</strong> đọc gần đủ cả hóa đơn.',
+  'SROIE:typical': 'Một hóa đơn điển hình: fast và hybrid tìm được gần đủ dòng nhưng tọa độ kém chính xác hơn slow, và cần ít lượt forward hơn khoảng 5 lần.',
+  'HierText:gap': '<strong>fast</strong> rơi vào vòng lặp: sinh đến giới hạn 8192 token mà chỉ ra 2 box hợp lệ. <strong>hybrid</strong> lặp y hệt. <strong>slow</strong> dừng đúng lúc sau 220 token.',
+  'HierText:typical': 'Ảnh chữ ngoài đời thực: ba mode ra số box gần như nhau, slow nhỉnh hơn nhờ tọa độ chặt hơn.',
+  'DocLayNet:gap': 'Bố cục tài liệu: <strong>fast</strong> gộp và bỏ sót vùng. <strong>hybrid</strong> quay về AR ở 7 block nên lấy lại toàn bộ khoảng cách với slow.',
+  'DocLayNet:typical': 'Trang ít vùng: ba mode gần như giống nhau, hybrid chỉ quay về AR 2 lần.',
+  'Dense200:gap': 'Kệ snack dày đặc: <strong>fast</strong> sinh 4 box phủ cả ảnh. <strong>hybrid</strong> quay về AR 6 lần và tìm đủ 44 gói, gần bằng slow với chưa đến 1/3 số lượt forward.',
+  'Dense200:typical': 'Thanh thép xếp đều: fast đã tốt, hybrid và slow đạt tuyệt đối.',
+  'COCO:gap': 'Ảnh COCO nhiều vật: hybrid gần bằng slow. Đây là trường hợp paper mô tả, hybrid có ích ở detection.',
+  'COCO:typical': 'Ảnh có ít vật: cả ba mode ra cùng kết quả và cùng bỏ sót, nên F1 bằng nhau.',
+};
+const $ = (s) => document.querySelector(s);
+const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+const fmt = (x, d = 1) => (x == null ? '–' : Number(x).toFixed(d));
+const NS = 'http://www.w3.org/2000/svg';
+
+let state = { ds: 'SROIE', idx: 0, view: 'all', gt: false, curve: 'SROIE' };
+try { const s = JSON.parse(localStorage.getItem('la-demo') || '{}'); Object.assign(state, s); } catch (e) {}
+const save = () => { try { localStorage.setItem('la-demo', JSON.stringify(state)); } catch (e) {} };
+
+// ---------- tooltip
+const tip = $('#tip');
+function showTip(html, ev) {
+  tip.innerHTML = html; tip.hidden = false;
+  const r = tip.getBoundingClientRect();
+  let x = ev.clientX + 14, y = ev.clientY + 14;
+  if (x + r.width > innerWidth - 8) x = ev.clientX - r.width - 14;
+  if (y + r.height > innerHeight - 8) y = ev.clientY - r.height - 14;
+  tip.style.left = Math.max(8, x) + 'px'; tip.style.top = Math.max(8, y) + 'px';
+}
+const hideTip = () => { tip.hidden = true; };
+
+// ---------- segmented controls
+function seg(el, items, cur, on) {
+  el.innerHTML = '';
+  items.forEach(([v, label]) => {
+    const b = document.createElement('button');
+    b.type = 'button'; b.textContent = label; b.setAttribute('aria-pressed', String(v === cur));
+    b.onclick = () => on(v);
+    el.appendChild(b);
+  });
+}
+
+function samplesOf(ds) { return DATA.samples.filter((s) => s.dataset === ds); }
+
+function highlight(raw) {
+  return esc(raw)
+    .replace(/&lt;ref&gt;(.*?)&lt;\/ref&gt;/g, '<span class="r">&lt;ref&gt;$1&lt;/ref&gt;</span>')
+    .replace(/&lt;(\/?box)&gt;/g, '<span class="b">&lt;$1&gt;</span>')
+    .replace(/&lt;(\d{1,4})&gt;/g, '<span class="n">&lt;$1&gt;</span>');
+}
+
+function drawStage(s, m) {
+  const [W, H] = s.wh;
+  const svg = document.createElementNS(NS, 'svg');
+  svg.setAttribute('viewBox', `0 0 ${W} ${H}`);
+  svg.setAttribute('role', 'img');
+  svg.setAttribute('aria-label', `${s.dataset}, mode ${m}`);
+  const img = document.createElementNS(NS, 'image');
+  img.setAttribute('href', s.img); img.setAttribute('width', W); img.setAttribute('height', H);
+  svg.appendChild(img);
+  const sw = Math.max(W, H) / 400;
+  if (state.gt) {
+    s.gt.forEach((b) => {
+      const r = document.createElementNS(NS, 'rect');
+      r.setAttribute('x', b[0] * W); r.setAttribute('y', b[1] * H);
+      r.setAttribute('width', Math.max(1, (b[2] - b[0]) * W)); r.setAttribute('height', Math.max(1, (b[3] - b[1]) * H));
+      r.setAttribute('fill', 'none'); r.setAttribute('stroke', 'var(--gt)'); r.setAttribute('stroke-width', sw * 0.9);
+      r.setAttribute('stroke-dasharray', `${sw * 2} ${sw * 2}`); r.setAttribute('opacity', '0.85');
+      svg.appendChild(r);
+    });
+  }
+  const md = s.modes[m];
+  md.boxes.forEach((b, i) => {
+    const ok = md.ok[i];
+    const g = document.createElementNS(NS, 'g');
+    const x = b[0] * W, y = b[1] * H, w = Math.max(1, (b[2] - b[0]) * W), h = Math.max(1, (b[3] - b[1]) * H);
+    const hit = document.createElementNS(NS, 'rect');
+    hit.setAttribute('x', x); hit.setAttribute('y', y); hit.setAttribute('width', w); hit.setAttribute('height', h);
+    hit.setAttribute('fill', ok ? 'var(--ok)' : 'var(--bad)'); hit.setAttribute('fill-opacity', '0.08');
+    hit.setAttribute('stroke', ok ? 'var(--ok)' : 'var(--bad)'); hit.setAttribute('stroke-width', sw * (ok ? 1.3 : 1.6));
+    if (!ok) hit.setAttribute('stroke-dasharray', `${sw * 4} ${sw * 2}`);
+    hit.setAttribute('class', 'p');
+    hit.style.cursor = 'default';
+    hit.addEventListener('mousemove', (ev) => {
+      hit.setAttribute('fill-opacity', '0.28');
+      showTip(`<div>${esc(md.labels[i] || '(không nhãn)')}</div><div style="opacity:.75">box ${i + 1}/${md.boxes.length} · ${ok ? 'khớp GT' : 'không khớp GT'}</div>`, ev);
+    });
+    hit.addEventListener('mouseleave', () => { hit.setAttribute('fill-opacity', '0.08'); hideTip(); });
+    g.appendChild(hit);
+    svg.appendChild(g);
+  });
+  return svg;
+}
+
+function renderDemo() {
+  seg($('#ds-seg'), DS.map((d) => [d, d]), state.ds, (v) => { state.ds = v; state.idx = 0; state.curve = v; save(); renderDemo(); renderCurve(); });
+  seg($('#view-seg'), [['all', 'Cả 3 mode'], ...MODES.map((m) => [m, m])], state.view, (v) => { state.view = v; save(); renderDemo(); });
+  $('#gt-toggle').checked = state.gt;
+  const list = samplesOf(state.ds);
+  if (state.idx >= list.length) state.idx = 0;
+  const th = $('#thumbs'); th.innerHTML = '';
+  list.forEach((s, i) => {
+    const b = document.createElement('button');
+    b.type = 'button'; b.className = 'thumb'; b.setAttribute('aria-pressed', String(i === state.idx));
+    const f = MODES.map((m) => fmt(s.modes[m].f1, 0)).join(' / ');
+    b.innerHTML = `<img src="${s.img}" alt=""><span>${s.kind === 'gap' ? 'Ảnh khó cho fast' : 'Ảnh điển hình'}<em>${s.gt.length} box GT · F1 ${f}</em></span>`;
+    b.onclick = () => { state.idx = i; save(); renderDemo(); };
+    th.appendChild(b);
+  });
+  const s = list[state.idx];
+  $('#story').innerHTML = `<strong>${s.dataset}</strong> · ${DS_SUB[s.dataset]}. ` + (STORY[`${s.dataset}:${s.kind}`] || '');
+  $('#prompt').innerHTML = `<b>prompt&nbsp;</b>${esc(s.prompt.length > 220 ? s.prompt.slice(0, 220) + '…' : s.prompt)} <b>&nbsp;·&nbsp;${s.wh[0]}×${s.wh[1]} px · ${esc(s.id.split('/').pop())}</b>`;
+  const panels = $('#panels'); panels.innerHTML = '';
+  const ms = state.view === 'all' ? MODES : [state.view];
+  panels.className = 'panels' + (ms.length === 1 ? ' single' : '');
+  ms.forEach((m) => {
+    const md = s.modes[m];
+    const pane = document.createElement('div'); pane.className = 'pane';
+    const tpf = md.n_forward ? md.n_tokens / md.n_forward : null;
+    pane.innerHTML = `
+      <div class="pane-head">
+        <span class="mode-tag"><i style="background:var(--${m})"></i>${m} <span class="mode-sub">${MODE_SUB[m]}</span></span>
+        <span class="f1">${fmt(md.f1, 1)}<small>F1@0.5</small></span>
+      </div>
+      <div class="stage"></div>
+      <div class="stats">
+        <div><b>${md.boxes.length}<span style="font-weight:400;color:var(--muted)">/${s.gt.length}</span></b><span>box / GT</span></div>
+        <div><b>${md.n_forward ?? '–'}</b><span>lượt forward</span></div>
+        <div><b>${tpf ? fmt(tpf, 2) : '–'}</b><span>token / forward</span></div>
+        <div><b>${m === 'hybrid' ? (md.switch_to_ar ?? 0) : '–'}</b><span>${m === 'hybrid' ? 'lần quay về AR' : (m === 'slow' ? 'luôn sinh AR' : 'không fallback')}</span></div>
+      </div>
+      <div class="stats" style="grid-template-columns:repeat(2,minmax(0,1fr))">
+        <div><b>${md.n_tokens}</b><span>token sinh ra${md.n_tokens >= 8190 ? ' (chạm giới hạn, lặp)' : ''}</span></div>
+        <div><b>${fmt(md.t_gen, 1)} s</b><span>thời gian giải mã*</span></div>
+      </div>
+      <div class="raw" tabindex="0" aria-label="Output thô của model">${highlight(md.raw)}</div>`;
+    pane.querySelector('.stage').appendChild(drawStage(s, m));
+    panels.appendChild(pane);
+  });
+}
+$('#gt-toggle').addEventListener('change', (e) => { state.gt = e.target.checked; save(); renderDemo(); });
+
+// ---------- dot plot vs paper
+function renderDot() {
+  const rows = [];
+  DS.forEach((d) => MODES.forEach((m) => rows.push({ d, m, ...DATA.agg[d][m] })));
+  const W = 640, rowH = 19, gapDs = 12, top = 26, left = 112, right = 58;
+  const H = top + rows.length * rowH + (DS.length - 1) * gapDs + 28;
+  const x = (v) => left + (v / 100) * (W - left - right);
+  let s = `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="F1@mIoU nhóm đo so với paper">`;
+  [0, 20, 40, 60, 80, 100].forEach((t) => {
+    s += `<line class="grid" x1="${x(t)}" x2="${x(t)}" y1="${top - 6}" y2="${H - 24}"/><text x="${x(t)}" y="${H - 8}" text-anchor="middle">${t}</text>`;
+  });
+  s += `<text x="${W - right + 8}" y="${top - 10}" style="font-size:10.5px">lệch</text>`;
+  let y = top;
+  DS.forEach((d, di) => {
+    if (di) y += gapDs;
+    s += `<text class="lab" x="0" y="${y + rowH * 1.5 + 4}">${d === 'COCO' ? 'COCO *' : d}</text>`;
+    MODES.forEach((m) => {
+      const r = DATA.agg[d][m], cy = y + rowH / 2;
+      const delta = r.mean - r.paper;
+      s += `<text x="${left - 8}" y="${cy + 4}" text-anchor="end" style="font-size:10.5px">${m}</text>`;
+      s += `<line x1="${x(Math.min(r.mean, r.paper))}" x2="${x(Math.max(r.mean, r.paper))}" y1="${cy}" y2="${cy}" stroke="var(--line)" stroke-width="3"/>`;
+      s += `<line x1="${x(r.mean - r.std)}" x2="${x(r.mean + r.std)}" y1="${cy}" y2="${cy}" stroke="var(--${m})" stroke-width="2"/>`;
+      s += `<rect x="${x(r.paper) - 1.5}" y="${cy - 7}" width="3" height="14" rx="1" fill="var(--ink)"/>`;
+      s += `<circle cx="${x(r.mean)}" cy="${cy}" r="5" fill="var(--${m})" stroke="var(--panel)" stroke-width="2"/>`;
+      s += `<text x="${W - right + 8}" y="${cy + 4}" class="num" style="fill:var(--ink-2);font-family:var(--f-mono);font-size:10.5px">${delta >= 0 ? '+' : '−'}${Math.abs(delta).toFixed(1)}</text>`;
+      s += `<rect class="hit" data-d="${d}" data-m="${m}" x="0" y="${y}" width="${W}" height="${rowH}" fill="transparent"/>`;
+      y += rowH;
+    });
+  });
+  s += '</svg>';
+  $('#dot').innerHTML = s;
+  $('#dot').querySelectorAll('.hit').forEach((h) => {
+    h.addEventListener('mousemove', (ev) => {
+      const { d, m } = h.dataset, r = DATA.agg[d][m];
+      showTip(`<div>${d} · ${m}</div><div>Nhóm <b>${fmt(r.mean)} ± ${fmt(r.std)}</b> · greedy <b>${fmt(r.greedy)}</b></div><div>Paper <b>${fmt(r.paper)}</b> · lệch <b>${(r.mean - r.paper >= 0 ? '+' : '') + fmt(r.mean - r.paper)}</b></div>`, ev);
+      h.setAttribute('fill', 'var(--soft)'); h.setAttribute('fill-opacity', '0.5');
+    });
+    h.addEventListener('mouseleave', () => { hideTip(); h.setAttribute('fill', 'transparent'); });
+  });
+}
+
+// ---------- IoU curve
+function renderCurve() {
+  seg($('#curve-seg'), DS.map((d) => [d, d]), state.curve, (v) => { state.curve = v; save(); renderCurve(); });
+  const a = DATA.agg[state.curve];
+  const thr = Object.keys(a.fast.by_thr).map(Number).sort((p, q) => p - q);
+  const W = 480, H = 280, L = 40, R = 14, T = 12, B = 34;
+  const x = (t) => L + ((t - 0.5) / 0.45) * (W - L - R);
+  const y = (v) => T + (1 - v / 100) * (H - T - B);
+  let s = `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="F1 theo ngưỡng IoU, ${state.curve}">`;
+  [0, 25, 50, 75, 100].forEach((v) => { s += `<line class="grid" x1="${L}" x2="${W - R}" y1="${y(v)}" y2="${y(v)}"/><text x="${L - 6}" y="${y(v) + 4}" text-anchor="end">${v}</text>`; });
+  thr.forEach((t, i) => { if (i % 2 === 0 || i === thr.length - 1) s += `<text x="${x(t)}" y="${H - 14}" text-anchor="middle">${t.toFixed(2)}</text>`; });
+  s += `<text x="${(L + W - R) / 2}" y="${H - 1}" text-anchor="middle">ngưỡng IoU</text>`;
+  MODES.forEach((m) => {
+    const pts = thr.map((t) => `${x(t)},${y(a[m].by_thr[String(t)] ?? a[m].by_thr[t.toFixed(2)] ?? a[m].by_thr[t.toFixed(1)])}`);
+    s += `<polyline points="${pts.join(' ')}" fill="none" stroke="var(--${m})" stroke-width="2" stroke-linejoin="round"/>`;
+  });
+  s += `<line id="xh" x1="0" x2="0" y1="${T}" y2="${H - B}" stroke="var(--muted)" stroke-width="1" visibility="hidden"/>`;
+  s += `<g id="xhd"></g><rect id="ov" x="${L}" y="${T}" width="${W - L - R}" height="${H - T - B}" fill="transparent"/></svg>`;
+  const el = $('#curve'); el.innerHTML = s;
+  const svg = el.querySelector('svg'), ov = el.querySelector('#ov'), xh = el.querySelector('#xh'), xhd = el.querySelector('#xhd');
+  const val = (m, t) => { const o = a[m].by_thr; return o[String(t)] ?? o[t.toFixed(2)] ?? o[t.toFixed(1)]; };
+  ov.addEventListener('mousemove', (ev) => {
+    const p = svg.createSVGPoint(); p.x = ev.clientX; p.y = ev.clientY;
+    const q = p.matrixTransform(svg.getScreenCTM().inverse());
+    const t = thr.reduce((b, c) => (Math.abs(x(c) - q.x) < Math.abs(x(b) - q.x) ? c : b));
+    xh.setAttribute('x1', x(t)); xh.setAttribute('x2', x(t)); xh.setAttribute('visibility', 'visible');
+    xhd.innerHTML = MODES.map((m) => `<circle cx="${x(t)}" cy="${y(val(m, t))}" r="4.5" fill="var(--${m})" stroke="var(--panel)" stroke-width="2"/>`).join('');
+    showTip(`<div>IoU ${t.toFixed(2)} · ${state.curve}</div>` + MODES.map((m) => `<div>${m} <b>${fmt(val(m, t))}</b></div>`).join(''), ev);
+  });
+  ov.addEventListener('mouseleave', () => { xh.setAttribute('visibility', 'hidden'); xhd.innerHTML = ''; hideTip(); });
+}
+
+function renderTable() {
+  const tb = $('#tbl tbody'); tb.innerHTML = '';
+  DS.forEach((d) => MODES.forEach((m, i) => {
+    const r = DATA.agg[d][m], dl = r.mean - r.paper;
+    const tr = document.createElement('tr');
+    tr.innerHTML = `<td>${i === 0 ? `<b>${d}</b>` : ''}</td><td><span class="mode-tag" style="font-weight:500;font-size:13.5px"><i style="background:var(--${m})"></i>${m}</span></td>
+      <td class="n">${fmt(r.mean)} ± ${fmt(r.std)}</td><td class="n">${fmt(r.greedy)}</td><td class="n">${fmt(r.paper)}</td>
+      <td class="n">${(dl >= 0 ? '+' : '−') + Math.abs(dl).toFixed(1)}${d === 'COCO' ? ' *' : ''}</td>`;
+    tb.appendChild(tr);
+  }));
+}
+
+renderDemo(); renderDot(); renderCurve(); renderTable();
+</script>

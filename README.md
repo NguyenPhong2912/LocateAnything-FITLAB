@@ -10,18 +10,14 @@ decoding (`slow`) on aligned layouts (OCR, documents, tables, shelves), and how 
 > Model weights, datasets and run outputs are **not** in this repository: the NVIDIA license is
 > non-commercial research only, with no redistribution of the weights. See [Setup](#setup).
 
-## Status (2026-11-05)
+## Course submission
 
-| Item | State | Main result | Details |
-|---|---|---|---|
-| P1: reproduce the paper's Table 12 trend | done | fast/hybrid trail slow by 17–28 F1 on OCR, as in the paper | [results/p1_dev.md](results/p1_dev.md), [results/coco_check.md](results/coco_check.md) |
-| C5: error analysis | done | the OCR fast–slow gap is mostly missed GT + background boxes; Frankenboxes are only 2–3% | [results/c5_dev.md](results/c5_dev.md) |
-| Diagnosis: NTP vs MTP (teacher-forced) | done | MTP coordinates are predicted independently inside a block; NTP 68.9 vs MTP 64.1 mIoU; MTP errors are jumps to another object's coordinate | [results/c3_ntp_vs_mtp.md](results/c3_ntp_vs_mtp.md) |
-| C2 v2: label-free AR→parallel self-distillation (LoRA) | seed 0 ✓, seed 1 failed the COCO guard, seed 2 running | seed 0 fast: HierText +2.6, DocLayNet +4.5, Dense200 +5.7; no RefCOCOg regression | [notes/design/c2_v2.md](notes/design/c2_v2.md), [results/refcocog_v2.md](results/refcocog_v2.md) |
-| C3 v1/v2: dependent coordinate head on frozen features | negative | +0.3–0.6 mIoU only; fixes far blocks, damages near ones | [results/c3_v1_diagnosis.md](results/c3_v1_diagnosis.md), [results/c3_v2_head.md](results/c3_v2_head.md) |
-| C3b: box-aligned draft-conditioned refinement (gated LoRA) | code + CPU tests done, GPU queued | — | [notes/design/c3b_refine.md](notes/design/c3b_refine.md) |
+The report and figures are in [`Đồ án/`](Đồ%20án/):
 
-The running log of every experiment is [notes/experiments.md](notes/experiments.md).
+- `BaoCao_LocateAnything_TaiHien_6trang` (.docx/.pdf): 6-page reproduction report
+- `BaoCao_LocateAnything_6trang`, `BaoCao_LocateAnything_ChiTiet` (.docx/.pdf): 6-page IEEE and detailed reports
+- `hinh/`: figures and the scripts that build them
+- `demo/demo.html`: offline demo page (open in a browser); live demo server: `scripts/demo_server.py`
 
 ## Repository layout
 
@@ -39,11 +35,8 @@ scripts/           entry points: eval.py, train.py, score.py, aggregate.py, c2_s
                    chain_hooks/ (late-bound steps of the training chain), downloads
 configs/           one YAML per experiment; configs/subsets and configs/splits hold the
                    fixed eval subsets and the train/eval split files
-tests/             pytest suite (CPU only)
-results/           small committed result tables (Markdown/CSV/JSON)
-notes/             experiment log, design docs (notes/design/), novelty check
 env/               pinned requirements, fitlab.env (paths), machine notes
-CLAUDE.md          working rules for this project (Vietnamese)
+Đồ án/             course report, figures, demo
 ```
 
 ## Setup
@@ -61,7 +54,6 @@ Turing rules: never bfloat16, flash-attn, `la_flash` or MagiAttention. Load with
 
 ```bash
 source env/fitlab.env
-.venv312/bin/python -m pytest -q                      # CPU test suite
 python scripts/smoke_test.py --config configs/smoke.yaml
 bash scripts/run_eval.sh configs/p1_bal.yaml          # eval (waits for VRAM, resumable)
 python scripts/train.py --config configs/c2_v2.yaml --estimate
