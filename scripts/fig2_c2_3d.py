@@ -4,7 +4,7 @@
 Writes <out>.svg (standalone, images embedded) and <out>.drawio (one cube + one embedded SVG
 illustration + one label per stage, native draw.io connectors), from the same stage list.
 
-    .venv312/bin/python scripts/fig2_c2_3d.py --out "Đồ án /hinh/fig2_c2_3d"
+    .venv312/bin/python scripts/fig2_c2_3d.py --out docs/figs/fig2_c2_3d
 
 Images: one official-train example per dataset (pseudo-label boxes from
 cache/c2/pseudo_ocr_v1.jsonl drawn on the SROIE receipt); numbers: real held-out F1 of

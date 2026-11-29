@@ -12,12 +12,8 @@ decoding (`slow`) on aligned layouts (OCR, documents, tables, shelves), and how 
 
 ## Course submission
 
-The report and figures are in [`Đồ án/`](Đồ%20án/):
-
-- `BaoCao_LocateAnything_TaiHien_6trang` (.docx/.pdf): 6-page reproduction report
-- `BaoCao_LocateAnything_6trang`, `BaoCao_LocateAnything_ChiTiet` (.docx/.pdf): 6-page IEEE and detailed reports
-- `hinh/`: figures and the scripts that build them
-- `demo/demo.html`: offline demo page (open in a browser); live demo server: `scripts/demo_server.py`
+The LaTeX report and Beamer slides (sources + PDFs, chart scripts in `docs/figs/`) are in
+[`docs/`](docs/). Live demo server: `scripts/demo_server.py`.
 
 ## Repository layout
 
@@ -36,7 +32,7 @@ scripts/           entry points: eval.py, train.py, score.py, aggregate.py, c2_s
 configs/           one YAML per experiment; configs/subsets and configs/splits hold the
                    fixed eval subsets and the train/eval split files
 env/               pinned requirements, fitlab.env (paths), machine notes
-Đồ án/             course report, figures, demo
+docs/              LaTeX report and slides
 ```
 
 ## Setup

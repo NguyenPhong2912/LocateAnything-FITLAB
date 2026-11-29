@@ -30,7 +30,7 @@ from la.schemas import GenParams  # noqa: E402
 
 STATIC = Path(__file__).resolve().parent / "demo_static" / "index.html"
 BAL_PREDS = ROOT / "runs/coder-2474802010304/20261029-1923_p1_bal/preds.jsonl"
-# The ten images shown in the offline demo (Đồ án/demo): a hard case for fast and a typical one per dataset.
+# The ten images shown in the offline demo: a hard case for fast and a typical one per dataset.
 PRESET_IDS = {
     "SROIE": ["sroie/X51005568887.jpg", "sroie/X51007391390.jpg"],
     "HierText": ["hiertext/6cc23a79f96770ee.jpg", "hiertext/a13413c321f8d129.jpg"],
