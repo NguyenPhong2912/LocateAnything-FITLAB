@@ -55,14 +55,14 @@
   \node[draw=black!50,fill=agrayf,rounded corners=3pt,minimum width=3.15cm,minimum height=3.5cm] (L1) at (17.85,6.82) {};
   \node[font=\small] at (17.85,8.05) {$\mathcal{L}=\mathcal{L}_{\mathrm{ntp}}+\mathcal{L}_{\mathrm{mtp}}$};
   \node[pbox=agreen,font=\fontsize{6.4}{7.6}\selectfont,text width=2.75cm] at (17.85,6.75) {\textbf{Chọn checkpoint (v2)}\\trên COCO held-out:\\số lần lặp không tăng,\\F1 giảm $\le$ 1 điểm};
-  \node[lbl] at (17.85,5.45) {2 epoch, đỉnh 11.1 GB};
+  \node[lbl] at (17.85,5.45) {2 epoch, đỉnh 10.9 GB};
   \draw[arr] (15.8,6.95) -- (16.27,6.95);
   \draw[trn] (16.2,6.2) -- (15.93,6.2);
   % ======================= Stage 2: C3b =======================
   \draw[stage] (0,0) rectangle (19.6,3.95);
   \node[tab] at (0,3.95) {Giai đoạn 2 (C3b): tinh chỉnh khối box theo bản nháp, LoRA có cổng $g$};
   \node[inner sep=0,draw=black!35] (dimg) at (1.25,1.95) {\includegraphics[height=2.6cm]{figs/real/dense200.jpg}};
-  \node[font=\tiny] at (1.25,0.45) {Dense200};
+  \node[font=\tiny] at (1.25,0.45) {ảnh minh họa (Dense200)};
   % draft pass (frozen)
   \fill[aregblue,rounded corners=3pt] (2.55,0.3) rectangle (4.75,3.6);
   \layerblk{2.75}{0.95}{0.38}{1.9}{ablue}{Layer}
@@ -97,7 +97,7 @@
   \node[font=\footnotesize] at (17.1,3.2) {$\mathcal{L}_{\mathrm{CE}}$ trên 6 hàng của cửa sổ};
   \node[lbl] at (17.1,2.7) {Đích: nhãn giả của Giai đoạn 1};
   \node[pbox=agreen,font=\fontsize{6.4}{7.8}\selectfont,text width=3.9cm] at (17.1,1.7) {$W(g)=W_0+g\,\tfrac{\alpha}{r}BA$\\$g=0$ ngoài lượt \textcircled{\tiny 2}:\\slow và AR giữ nguyên từng bit};
-  \node[lbl] at (17.1,0.62) {3 epoch, 3.9 giờ, đỉnh 9.7 GB};
+  \node[lbl] at (17.1,0.62) {3 epoch, 3.9 giờ, đỉnh 11.3 GB};
   \draw[arr] (14.3,2.6) -- (14.75,2.6);
   \draw[arr,dashed] (17.85,5.05) -- (17.85,3.55) node[pos=0.45,left,lbl] {pool và $\hat y$};
 \end{tikzpicture}

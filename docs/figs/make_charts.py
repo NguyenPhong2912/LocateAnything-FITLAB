@@ -138,29 +138,45 @@ save(fig, "chart_errors.pdf")
 
 
 # ---------------------------------------------------------------- (d) C2: fast-mode F1 per arm
+# Dumbbell per dataset: arrow from stock fast to C2 v2 fast, slow (stock) as the target tick,
+# C2 v1 as a hollow marker. Colours from the report palette (ablue, aorange, ared).
 stock = [38.1, 29.5, 67.1, 47.9, 77.7]
 v1 = [41.6, 30.9, 73.3, 43.8, 70.8]
 v2 = [39.0, 32.1, 71.6, 53.6, 76.7]
 slow = [66.2, 46.6, 79.5, 65.4, 77.4]
-fig, ax = plt.subplots(figsize=(COLW, 1.45))
-x = np.arange(5)
-w = 0.26
-for i, (lab, v, c) in enumerate([("fast gốc", stock, GREYS[0]), ("fast C2 v1", v1, GREYS[2]),
-                                  ("fast C2 v2 (đề xuất)", v2, OURS)]):
-    ax.bar(x + (i - 1) * w, v, w * 0.9, color=c, label=lab, zorder=2, edgecolor="white", lw=0.3)
-for xi, s_ in zip(x, slow):
-    ax.plot([xi - 1.55 * w, xi + 1.55 * w], [s_, s_], color=RED, lw=1.0, ls=(0, (3, 1.5)), zorder=3)
-for xi, vi, si in zip(x, v2, stock):
-    ax.annotate(f"{vi - si:+.1f}".replace("-", "\u2212"), (xi + w, max(vi, slow[xi])), xytext=(0, 2.5),
-                textcoords="offset points", ha="center", fontsize=5.8, color=OURS, fontweight="bold")
-ax.plot([], [], color=RED, lw=1.0, ls=(0, (3, 1.5)), label="slow gốc")
-ax.set_xticks(x)
-ax.set_xticklabels(DS)
-ax.set_ylabel("F1@mIoU (×100)")
-ax.set_ylim(0, 98)
-legend(ax, ncol=4, loc="lower center", bbox_to_anchor=(0.5, 1.0), handlelength=1.3, columnspacing=0.9,
-       borderpad=0.3)
-style(ax, "y")
+# deltas v2 - stock from the unrounded run metrics (bal, 3 decoding seeds)
+delta = [0.928, 2.583, 4.553, 5.738, -1.013]
+ABLUE, AORANGE, ARED, AGRAY = "#2F5597", "#C55A11", "#C00000", "#8C8C8C"
+fig, ax = plt.subplots(figsize=(COLW, 1.55))
+y = np.arange(5)[::-1].astype(float)
+for yi, s0, a, b, sl, d in zip(y, stock, v1, v2, slow, delta):
+    ax.plot([min(s0, b), sl], [yi, yi], color="#E6E6E6", lw=4.2, solid_capstyle="round", zorder=1)
+    ax.annotate("", xy=(b, yi), xytext=(s0, yi), zorder=3,
+                arrowprops=dict(arrowstyle="-|>,head_length=0.45,head_width=0.22", lw=1.1,
+                                color=ABLUE if b >= s0 else AORANGE, shrinkA=2.2, shrinkB=2.6))
+    ax.scatter([s0], [yi], s=16, color="white", edgecolor=AGRAY, lw=0.9, zorder=4)
+    ax.scatter([b], [yi], s=18, color=ABLUE if b >= s0 else AORANGE, edgecolor="white", lw=0.4, zorder=5)
+    ax.scatter([a], [yi + 0.26], s=10, marker="v", color=AGRAY, lw=0, zorder=2)
+    ax.plot([sl, sl], [yi - 0.27, yi + 0.27], color=ARED, lw=1.3, zorder=4)
+    ax.text(1.03, yi, f"{d:+.1f}".replace("-", "\u2212"), transform=ax.get_yaxis_transform(),
+            ha="center", va="center", fontsize=6.4, fontweight="bold", color=ABLUE if d >= 0 else AORANGE)
+ax.text(1.03, 4.62, "Δ", transform=ax.get_yaxis_transform(), ha="center", va="center", fontsize=6.4,
+        color="#555555")
+ax.set_yticks(y)
+ax.set_yticklabels(DS)
+ax.set_xlim(25, 85)
+ax.set_ylim(-0.6, 4.75)
+ax.set_xlabel("F1@mIoU chế độ fast (×100)")
+for s_ in ("top", "right", "left"):
+    ax.spines[s_].set_visible(False)
+ax.tick_params(axis="y", length=0)
+h = [plt.Line2D([], [], marker="o", ls="", ms=3.6, mfc="white", mec=AGRAY, mew=0.9),
+     plt.Line2D([], [], marker="o", ls="", ms=3.8, color=ABLUE),
+     plt.Line2D([], [], marker="v", ls="", ms=3.0, color=AGRAY),
+     plt.Line2D([], [], marker="|", ls="", ms=6, mew=1.3, color=ARED)]
+legend(ax, handles=h, labels=["gốc", "C2 v2 (đề xuất)", "C2 v1", "slow gốc"], ncol=4, loc="lower center",
+       bbox_to_anchor=(0.45, 1.0), handlelength=1.0, columnspacing=1.0, handletextpad=0.3, borderpad=0.3)
+style(ax, "x")
 save(fig, "chart_c2.pdf")
 
 print("charts written to", OUT)
