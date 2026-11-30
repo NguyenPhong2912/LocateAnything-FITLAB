@@ -1,4 +1,4 @@
-# LocateAnything on FITLAB
+# Reproducing LocateAnything-3B on a 24 GB Turing GPU: Parallel Decoding, Evaluation Protocol and Cost
 
 Research code to improve both the decoding and the weights of
 [LocateAnything-3B](https://huggingface.co/nvidia/LocateAnything-3B) (NVIDIA, arXiv:2605.27365).
