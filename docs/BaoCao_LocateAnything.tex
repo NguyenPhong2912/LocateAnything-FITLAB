@@ -85,17 +85,8 @@
 \title{Tự chưng cất và tinh chỉnh khối box cho giải mã song song trong mô hình định vị ngôn ngữ thị giác LocateAnything-3B}
 
 \author{
-\IEEEauthorblockN{Nguyễn Thành Phong}
-\IEEEauthorblockA{MSSV: 2474802010304\\ Trường Đại học Văn Lang\\ TP. Hồ Chí Minh, Việt Nam}
-\and
-\IEEEauthorblockN{Trần An Kỳ}
-\IEEEauthorblockA{MSSV: 2474802010460\\ Trường Đại học Văn Lang\\ TP. Hồ Chí Minh, Việt Nam}
-\and
-\IEEEauthorblockN{Nguyễn Ngọc Hân}
-\IEEEauthorblockA{MSSV: 2474802010533\\ Trường Đại học Văn Lang\\ TP. Hồ Chí Minh, Việt Nam}
-\and
-\IEEEauthorblockN{Nguyễn Hoàng Hải}
-\IEEEauthorblockA{MSSV: 2474802010099\\ Trường Đại học Văn Lang\\ TP. Hồ Chí Minh, Việt Nam}
+\IEEEauthorblockN{Nguyễn Thành Phong, Trần An Kỳ, Nguyễn Ngọc Hân, Nguyễn Hoàng Hải, ThS.\ Nguyễn Thái Anh (GVHD)}
+\IEEEauthorblockA{Trường Đại học Văn Lang, TP. Hồ Chí Minh, Việt Nam}
 }
 
 \maketitle
@@ -307,7 +298,7 @@ C3b được huấn luyện 3 epoch trên pool của C2 v2 (3.9 giờ, đỉnh 1
 
 \textit{Hạn chế.} Mỗi kết quả huấn luyện có một seed được đánh giá đầy đủ trên 50 ảnh mỗi bộ, nên chênh lệch cỡ độ lệch chuẩn giữa các seed giải mã (đến khoảng 1 điểm) chưa đủ tin cậy; một lần đánh giá đầy đủ (2250 lượt sinh) mất khoảng 7 giờ trên GPU dùng chung và số đo tốc độ chỉ có ý nghĩa tương đối. Box-GRPO chưa được bắt đầu.
 
-\textit{Kết luận.} Tự chưng cất từ chính chế độ slow cải thiện fast trên văn bản, tài liệu và cảnh dày đặc mà không cần nhãn người. Hướng tiếp theo: đánh giá ghép cặp C3b và kết hợp với C2 v2; ổn định C2 v2 qua nhiều seed bằng ràng buộc KL tới mô hình gốc trên ảnh tự nhiên; và Box-GRPO \cite{b21} với phần thưởng IoU sau khi ghép Hungarian \cite{kuhn} theo từng khối. Nhóm cảm ơn Trường Đại học Văn Lang đã cung cấp hạ tầng tính toán FITLAB.
+\textit{Kết luận.} Tự chưng cất từ chính chế độ slow cải thiện fast trên văn bản, tài liệu và cảnh dày đặc mà không cần nhãn người. Hướng tiếp theo: đánh giá ghép cặp C3b và kết hợp với C2 v2; ổn định C2 v2 qua nhiều seed bằng ràng buộc KL tới mô hình gốc trên ảnh tự nhiên; và Box-GRPO \cite{b21} với phần thưởng IoU sau khi ghép Hungarian \cite{kuhn} theo từng khối. Nhóm cảm ơn ThS.\ Nguyễn Thái Anh đã hướng dẫn và Trường Đại học Văn Lang đã cung cấp hạ tầng FITLAB.
 
 \begin{thebibliography}{99}
 \footnotesize
