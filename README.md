@@ -1,7 +1,22 @@
-# Tự chưng cất và tinh chỉnh khối box cho giải mã song song trong LocateAnything-3B
+# LocateAnything on FITLAB
+
+Research code to improve both the decoding and the weights of
+[LocateAnything-3B](https://huggingface.co/nvidia/LocateAnything-3B) (NVIDIA, arXiv:2605.27365).
+Everything runs on a shared Quadro RTX 6000 24GB GPU (Turing, sm_75) at FITLAB.
+
+**Research question:** why does parallel box decoding (`fast`, MTP) lose most to autoregressive
+decoding (`slow`) on aligned layouts (OCR, documents, tables, shelves), and how can we close the gap?
+
+> Model weights, datasets and run outputs are **not** in this repository: the NVIDIA license is
+> non-commercial research only, with no redistribution of the weights. See [Setup](#setup).
+
+## Course submission
 
 **Đồ án môn Học Máy Ứng Dụng** · Khoa Công nghệ Thông tin, Trường Công nghệ Văn Lang,
 Trường Đại học Văn Lang · Giảng viên hướng dẫn: ThS. Nguyễn Thái Anh
+
+**Đề tài:** *Tự chưng cất và tinh chỉnh khối box cho giải mã song song trong mô hình định vị ngôn
+ngữ thị giác LocateAnything-3B*
 
 | Sinh viên thực hiện | MSSV |
 | --- | --- |
@@ -11,14 +26,7 @@ Trường Đại học Văn Lang · Giảng viên hướng dẫn: ThS. Nguyễn 
 | Nguyễn Hoàng Hải | 2474802010099 |
 
 [Báo cáo (PDF)](docs/BaoCao_LocateAnything.pdf) · [Slide thuyết trình (PDF)](docs/Slide_LocateAnything.pdf)
-· Mã nguồn LaTeX và hình vẽ: [`docs/`](docs/)
-
-Repo chứa toàn bộ mã nguồn nghiên cứu cải thiện chế độ giải mã song song của
-[LocateAnything-3B](https://huggingface.co/nvidia/LocateAnything-3B) (NVIDIA, arXiv:2605.27365).
-Mọi thí nghiệm chạy trên một GPU Quadro RTX 6000 24 GB (Turing, sm_75) dùng chung của FITLAB.
-
-> Trọng số mô hình, dữ liệu và kết quả chạy **không** có trong repo: giấy phép của NVIDIA chỉ cho
-> phép nghiên cứu phi thương mại và không cho phân phối lại trọng số. Xem [Cài đặt](#cài-đặt).
+· LaTeX sources and chart scripts: [`docs/`](docs/) · Live demo server: `scripts/demo_server.py`
 
 ![Khoảng cách giữa fast và slow trên một hóa đơn SROIE](docs/figs/real/qual_small.png)
 
@@ -172,115 +180,116 @@ Cấu hình tương ứng: [`configs/c2_ocr.yaml`](configs/c2_ocr.yaml) (v1),
 [`configs/c2_ocr_gt.yaml`](configs/c2_ocr_gt.yaml) (đối chứng nhãn thật),
 [`configs/c2_v2.yaml`](configs/c2_v2.yaml) (v2), [`configs/c3b_refine.yaml`](configs/c3b_refine.yaml) (C3b).
 
-## Giao thức đánh giá
+## Evaluation protocol
 
-- **Dữ liệu:** gói Rex-Omni-EvalData gồm SROIE (hóa đơn, ≈53 box/ảnh), HierText (chữ trong cảnh,
-  ≈44), DocLayNet (bố cục tài liệu, ≈16), Dense200 (cảnh dày đặc, ≈92) và COCO val2017 (ảnh tự
-  nhiên, ≈7), đo bằng F1@mIoU; thêm 400 câu RefCOCOg, đo Acc@0.5, để kiểm tra hiện tượng quên.
-- **Tập con:** `bal` gồm 50 ảnh mỗi bộ, lấy mẫu phân tầng theo số box và băm cố định
-  ([`configs/subsets/*_bal50_s0.txt`](configs/subsets/)). Phân tích lỗi C5 dùng tập `dev` của giai
-  đoạn đầu: 50 ảnh đầu của tập con dev đã sắp theo số box (`configs/subsets/*_dev*_s0.txt`), vốn chỉ
-  giữ ảnh COCO có 1 đến 2 đối tượng nên sau đó được thay bằng `bal`. Ảnh train trùng tập đánh giá
-  bị loại theo tên tệp, băm nội dung và so khớp điểm ảnh ([`configs/splits/`](configs/splits/)).
-- **Chỉ số:** F1@mIoU là trung bình F1 tại IoU 0.50, 0.55, …, 0.95. Chỉ xét box có nhãn xuất hiện
-  trong nhãn thật; ghép tham lam theo IoU. COCO dùng bộ đánh giá kiểu COCO của Rex-Omni.
-- **Lấy mẫu như bài báo:** temperature 0.7, top-p 0.9, repetition penalty 1.1, tối đa 8192 token;
-  3 seed (0–2) và một lần greedy.
-- **Ghép cặp:** mọi so sánh cùng ảnh, seed và máy, chỉ khác trọng số hoặc cách giải mã. Yêu cầu bắt
-  buộc là không giảm điểm trên COCO và RefCOCOg.
+- Data: Rex-Omni-EvalData — SROIE (receipts, ≈53 boxes/image), HierText (scene text, ≈44),
+  DocLayNet (document layout, ≈16), Dense200 (dense scenes, ≈92) and COCO val2017 (≈7); metric
+  F1@mIoU (mean F1 at IoU 0.50:0.05:0.95). Plus 400 RefCOCOg queries (Acc@0.5) as a forgetting check.
+- Main subset `bal`: 50 images per dataset, stratified by box count with a fixed hash
+  (`configs/subsets/*_bal50_s0.txt`). The C5 error analysis uses the earlier `dev` subset (first
+  50 images of each `configs/subsets/*_dev*_s0.txt`, sorted by box count). Train and eval images
+  are de-duplicated by file name, content hash and pixel match (`configs/splits/`).
+- Sampling as in the paper: `temperature=0.7, top_p=0.9, repetition_penalty=1.1`, max 8192 tokens;
+  seeds 0–2 (mean ± std) plus one greedy run.
+- Every comparison is paired with the stock checkpoint: same machine, images and seeds; only the
+  weights or the decoding change. No regression is allowed on COCO and RefCOCOg.
+- Speed is decode time relative to `slow` in the same run; runs that share the GPU or use
+  offload are not comparable for speed.
 
-## Mã thí nghiệm
+## Experiment codes
 
-Config, script và comment trong code dùng các mã giai đoạn sau:
+Configs, scripts and comments use these phase codes:
 
-| Mã | Nội dung | Vị trí | Trạng thái |
+| Code | What | Where | Status |
 | --- | --- | --- | --- |
-| P0 | Smoke test bản chạy trên Turing (fp16 + SDPA so với fp32) | `scripts/smoke_test.py`, `configs/smoke*.yaml` | xong |
-| P1 | Đánh giá mô hình gốc, 3 chế độ × (seed 0–2 + greedy) | `configs/p1_*.yaml` | xong (bảng mô hình gốc) |
-| P2 | Biến thể repetition penalty (chỉ đổi giải mã) | `src/la/decoding/penalty.py`, `configs/p2_*.yaml` | thử nghiệm, không có trong báo cáo |
-| P3 | Kiểm tra bản nháp MTP bằng hàng AR chính xác (chỉ đổi giải mã) | `src/la/decoding/verify.py`, `configs/p3_*.yaml` | thử nghiệm, không có trong báo cáo |
-| P4 | Huấn luyện LoRA trên dữ liệu train chính thức, thứ tự box | `src/la/train/`, `configs/p4_*.yaml` | hạ tầng huấn luyện dùng lại cho C2, C3b |
-| C1 | Box-GRPO cho chính sách fast | `src/la/train/grpo.py`, `scripts/train_grpo.py`, `configs/c1_doc.yaml` | có mã, chưa chạy |
-| C2 | Tự chưng cất AR → song song (v1, v2) và nhánh đối chứng nhãn thật | `src/la/train/distill.py`, `scripts/c2_*.py`, `configs/c2_*.yaml` | **kết quả chính** |
-| C3 | Head tọa độ phụ thuộc (v1, v2) | `src/la/heads/`, `scripts/c3_*.py` | kết quả âm |
-| C3b | Tinh chỉnh khối box theo bản nháp, LoRA có cổng | `src/la/train/gated_lora.py`, `src/la/decoding/refine.py`, `scripts/c3b_*.py` | đã huấn luyện, chưa đánh giá trên `bal` |
-| C5 | Phân tích lỗi theo loại lỗi và theo tọa độ | `scripts/c5_analyze.py` | xong |
-| C7 | Bộ điều khiển giải mã học được cho từng khối | `src/la/control/`, `scripts/c7_*.py`, `configs/c7_*.yaml` | thử nghiệm, không có trong báo cáo |
+| P0 | Smoke test of the Turing port (fp16 + SDPA vs. fp32) | `scripts/smoke_test.py`, `configs/smoke*.yaml` | done |
+| P1 | Stock baseline, 3 modes × (seeds 0–2 + greedy) | `configs/p1_*.yaml` | done (report baseline table) |
+| P2 | Repetition-penalty variants (decoding only) | `src/la/decoding/penalty.py`, `configs/p2_*.yaml` | exploratory, not in report |
+| P3 | Verify MTP drafts against exact AR rows (decoding only) | `src/la/decoding/verify.py`, `configs/p3_*.yaml` | exploratory, not in report |
+| P4 | LoRA training on official train data, box-order variants | `src/la/train/`, `configs/p4_*.yaml` | training code reused by C2/C3b; not in report |
+| C1 | Box-GRPO on the `fast` policy | `src/la/train/grpo.py`, `scripts/train_grpo.py`, `configs/c1_doc.yaml` | code only, not run |
+| C2 | AR → parallel self-distillation (v1, v2) with a GT-label control arm | `src/la/train/distill.py`, `scripts/c2_*.py`, `configs/c2_*.yaml` | **main result** |
+| C3 | Dependent coordinate head (v1, v2) | `src/la/heads/`, `scripts/c3_*.py` | negative result |
+| C3b | Draft-conditioned box refinement with gated LoRA | `src/la/train/gated_lora.py`, `src/la/decoding/refine.py`, `scripts/c3b_*.py` | trained, no paired `bal` eval yet |
+| C5 | Error analysis by error type and by coordinate | `scripts/c5_analyze.py` | done (report) |
+| C7 | Learned per-block decoding controller | `src/la/control/`, `scripts/c7_*.py`, `configs/c7_*.yaml` | exploratory, not in report |
 
-## Cấu trúc repo
+## Repository layout
 
 ```text
-src/la/                thư viện chính (import la)
-  turing.py, model.py    nạp mô hình fp16 + SDPA với các bản vá cho Turing, gộp adapter, bộ giải mã gốc
-  offload.py             offload một phần lớp decoder sang CPU khi GPU dùng chung thiếu VRAM
-  config.py, schemas.py  config đánh giá (YAML -> dataclass) và kiểu bản ghi dùng chung
+src/la/                library (import as `la`)
+  turing.py, model.py    load in fp16 + SDPA with the Turing patches, adapter merge, stock decoder
+  offload.py             partial CPU offload of decoder layers when the shared GPU is short on VRAM
+  config.py, schemas.py  eval config (YAML -> dataclasses) and shared record types
   parse.py, prompts.py, tokens.py, history.py, probes.py
-                         đọc câu trả lời, prompt theo tác vụ, token id, thống kê giải mã, kiểm tra tràn fp16
-  decoding/              vòng giải mã tương đương mã gốc, penalty (P2), verify (P3), refine (C3b)
-  metrics/               F1@IoU tương thích LA/Rex-Omni, bộ đánh giá COCO, pointing, chuẩn hóa chữ
-  data/                  danh sách bộ dữ liệu, loader Rex-Omni, loader train chính thức, RefCOCOg, split
-  runner/                chạy đánh giá (resume, xử lý OOM/thiếu VRAM), thư mục run, seed, tiện ích GPU
-  train/                 LoRA, mặt nạ kép NTP+MTP bằng SDPA, chưng cất C2, refine C3b + LoRA có cổng, GRPO (C1)
-  heads/                 head tọa độ C3 v1/v2 (kết quả âm, giữ lại cho báo cáo)
-  control/               bộ điều khiển giải mã C7
+                         answer parsing, task prompts, token ids, decode stats, fp16 probes
+  decoding/              stock-equivalent decode loop, penalties (P2), verify (P3), C3b refine
+  metrics/               LA/Rex-compatible F1@IoU, COCO FastEvaluate port, pointing, OCR text norm
+  data/                  dataset registry, Rex-Omni eval loader, official train loaders, RefCOCOg, splits
+  runner/                eval runner (resume, OOM/NO_VRAM handling), run dirs, seeding, GPU helpers
+  train/                 LoRA, dual NTP+MTP SDPA mask, C2 distillation, C3b refine + gated LoRA, GRPO (C1)
+  heads/                 C3 v1/v2 coordinate heads (negative result, kept for the report)
+  control/               C7 learned decoding controller
 scripts/
-  smoke_test.py, eval.py, train.py, score.py, aggregate.py   điểm chạy chính
-  c2_*.py, c3_*.py, c3b_*.py, c5_analyze.py, c7_*.py, train_grpo.py   công cụ theo từng thí nghiệm
-  run_*.sh, queue.sh, side_worker.sh, c2_watchdog.sh, chain_hooks/    chạy job trên GPU dùng chung
-  download_*.sh, check_data.py, build_subsets.py, build_refcocog_subset.py   tải dữ liệu, trọng số, tạo tập con
-  colab_pack.py, colab/  đóng gói một lần huấn luyện để chạy trên máy Colab
-  demo_server.py, demo_static/   demo web trực tiếp (mô hình gốc, HTTP server thư viện chuẩn)
-configs/               mỗi thí nghiệm một file YAML
-  subsets/               tập con đánh giá cố định (mini / dev / bal, phân tầng, seed 0)
-  splits/                split train/đánh giá, danh sách ảnh trùng giữa train và đánh giá
-env/                   requirements, lock file, setup_venv.sh, fitlab.env (đường dẫn), ghi chú tải dữ liệu
-docs/                  báo cáo LaTeX và slide Beamer (mã nguồn + PDF)
-  figs/                  hình TikZ, biểu đồ (make_charts.py) và ảnh định tính thật
+  smoke_test.py, eval.py, train.py, score.py, aggregate.py   main entry points
+  c2_*.py, c3_*.py, c3b_*.py, c5_analyze.py, c7_*.py, train_grpo.py   per-experiment tools
+  run_*.sh, queue.sh, side_worker.sh, c2_watchdog.sh, chain_hooks/    launchers for the shared GPU
+  download_*.sh, check_data.py, build_subsets.py, build_refcocog_subset.py   data and weights
+  colab_pack.py, colab/  pack a training run and train it on a Colab VM
+  demo_server.py, demo_static/   live web demo (stock checkpoint, stdlib HTTP server)
+configs/               one YAML per experiment
+  subsets/               fixed eval subsets (mini / dev / bal, stratified, seed 0)
+  splits/                train/eval split files, train-eval overlap and pixel-duplicate lists
+env/                   requirements and lock files, setup_venv.sh, fitlab.env (paths), download notes
+docs/                  LaTeX report and Beamer slides (sources + PDFs)
+  figs/                  TikZ figures, charts (make_charts.py) and real qualitative examples
 ```
 
-Comment trong code có nhắc tới các ghi chú thiết kế nội bộ (`SPEC`, `data.md`, `turing.md`,
-`decoding.md`, `training.md`, `notes/design/`) và thư mục `results/`; các file này không có trong repo.
+Code comments refer to internal design notes (`SPEC`, `data.md`, `turing.md`, `decoding.md`,
+`training.md`, `notes/design/`) and to `results/`; these are not part of the repository.
 
-## Cài đặt
+## Setup
 
-1. **Môi trường Python.** Thí nghiệm chạy với Python 3.12, torch 2.10.0 + cu128, torchvision 0.25.0,
-   transformers 4.57.1, peft 0.21.2 (lock file: `env/requirements-lock-coder-2474802010304.txt`).
-   `env/setup_venv.sh` tạo venv Python 3.11 trong `.venv` theo từng bước (`base`, `torch`, `post`),
-   hoặc venv Python 3.12 hoàn toàn offline từ wheel tải sẵn với `offline312`.
-2. `source env/fitlab.env`: đặt `SHARED` (thư mục repo), `LA_MODEL_DIR`, `DATA_DIR`, `HF_HOME`, bật
-   chế độ offline của Hugging Face, kích hoạt venv và thêm `src/` vào `PYTHONPATH`.
-3. **Trọng số:** `bash scripts/download_weights.sh "$LA_MODEL_DIR"` (hoặc tải
-   `nvidia/LocateAnything-3B` từ Hugging Face vào `models/`). Nên truyền đường dẫn đích vì đường dẫn
-   mặc định là của máy FITLAB.
-4. **Dữ liệu** (vào `$DATA_DIR`): ảnh đánh giá `bash scripts/download_data.sh`, RefCOCOg
-   `bash scripts/download_refcocog.sh`, dữ liệu train chính thức `bash scripts/download_train_data.sh`;
-   sau đó kiểm tra bằng `python scripts/check_data.py`. Chi tiết: `env/MAC_DOWNLOAD_DATA.md`.
+1. **Python environment.** The experiments ran with Python 3.12, torch 2.10.0 + cu128,
+   torchvision 0.25.0, transformers 4.57.1, peft 0.21.2 (lock file:
+   `env/requirements-lock-coder-2474802010304.txt`). `env/setup_venv.sh` builds a Python 3.11 venv
+   in `.venv` in stages (`base`, `torch`, `post`), or a Python 3.12 venv fully offline from
+   pre-downloaded wheels with `offline312`; see the `env/requirements-*.txt` files.
+2. `source env/fitlab.env` sets `SHARED` (repo root), `LA_MODEL_DIR`, `DATA_DIR`, `HF_HOME`,
+   offline Hugging Face mode, activates the venv and adds `src/` to `PYTHONPATH`.
+3. **Weights:** `bash scripts/download_weights.sh "$LA_MODEL_DIR"` (or download
+   `nvidia/LocateAnything-3B` from Hugging Face into `models/`). Pass the destination explicitly:
+   the default path is FITLAB-specific.
+4. **Data** (into `$DATA_DIR`): eval images `bash scripts/download_data.sh`, RefCOCOg
+   `bash scripts/download_refcocog.sh`, official train splits `bash scripts/download_train_data.sh`;
+   then `python scripts/check_data.py`. Details: `env/MAC_DOWNLOAD_DATA.md`.
 
-**Lưu ý với GPU Turing:** không dùng bfloat16, flash-attn, `la_flash` hay MagiAttention. Nạp mô hình
-bằng `torch.float16` và SDPA của PyTorch (`la.turing` tự áp dụng các bản vá).
+Turing rules: never bfloat16, flash-attn, `la_flash` or MagiAttention. Load with
+`torch.float16` and PyTorch SDPA (`la.turing` applies the patches).
 
-## Lệnh thường dùng
+## Common commands
 
 ```bash
 source env/fitlab.env
-python scripts/smoke_test.py --config configs/smoke.yaml           # P0: so bản fp16 với fp32
-python scripts/eval.py --config configs/p1_bal.yaml --estimate     # ước lượng thời gian / VRAM
-bash scripts/run_eval.sh configs/p1_bal.yaml                       # đánh giá trong tmux (chờ VRAM, resume được)
-python scripts/score.py --run-dir RUN_DIR                          # chấm điểm lại một run
-python scripts/aggregate.py --runs RUN_DIR [...] --out results/NAME.md   # tổng hợp bảng kết quả
-python scripts/train.py --config configs/c2_v2.yaml --estimate     # ước lượng huấn luyện
-bash scripts/run_c2_chain.sh                                       # chuỗi C2: nhãn giả, huấn luyện, chọn, đánh giá
-python scripts/c5_analyze.py --runs RUN_DIR [...]                  # phân tích lỗi C5 (CPU)
-python scripts/demo_server.py --port 8780                          # demo web
+python scripts/smoke_test.py --config configs/smoke.yaml           # P0: fp16 port vs. fp32
+python scripts/eval.py --config configs/p1_bal.yaml --estimate     # time / VRAM estimate
+bash scripts/run_eval.sh configs/p1_bal.yaml                       # eval in tmux (waits for VRAM, resumable)
+python scripts/score.py --run-dir RUN_DIR                          # rescore a run offline
+python scripts/aggregate.py --runs RUN_DIR [...] --out results/NAME.md   # results tables
+python scripts/train.py --config configs/c2_v2.yaml --estimate     # training estimate
+bash scripts/run_c2_chain.sh                                       # C2 chain: pseudo labels, train, select, eval
+python scripts/c5_analyze.py --runs RUN_DIR [...]                  # C5 error analysis (CPU)
+python scripts/demo_server.py --port 8780                          # live demo
 ```
 
-Hình trong báo cáo: `python docs/figs/make_charts.py` vẽ lại các biểu đồ PDF (số liệu đã nhúng sẵn
-trong script); `PYTHONPATH=src python docs/figs/make_qual_small.py docs/figs/real/qual_small.png`
-vẽ lại Hình 1 và cần kết quả chạy P1, C2 v2 trong `runs/`.
+Report figures: `python docs/figs/make_charts.py` writes the chart PDFs (numbers are embedded);
+`PYTHONPATH=src python docs/figs/make_qual_small.py docs/figs/real/qual_small.png` redraws
+Figure 1 and needs the P1 and C2 v2 run outputs in `runs/`.
 
-## Giấy phép
+## License
 
-Mã nguồn trong repo: dùng cho nghiên cứu. Trọng số và mã mô hình LocateAnything-3B thuộc giấy phép
-của NVIDIA (chỉ nghiên cứu phi thương mại) và không được phân phối lại ở đây.
+Code in this repository: research use. The LocateAnything-3B weights and model code are under
+NVIDIA's license (non-commercial research only) and are not redistributed here.
 
 Nhóm cảm ơn Trường Đại học Văn Lang đã cung cấp hạ tầng tính toán FITLAB.
+
