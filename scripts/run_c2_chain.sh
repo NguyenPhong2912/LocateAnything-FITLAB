@@ -11,7 +11,7 @@
 #   5. per seed (0, 1, 2): c2_ocr (pseudo targets) and c2_ocr_gt (GT control), one run dir per
 #      arm and seed (config seeds: [s]), then both best adapters evaluated on the bal subsets
 #      (configs/c2_eval_bal.yaml, pairs with p1_bal), so each seed gives a paired C2 result
-# Lessons of 2026-10-30 (memory: locateanything-lessons): only VRAM shortage / OOM is retried, any
+# Lessons of 2026-10-30: only VRAM shortage / OOM is retried, any
 # other failure stops the chain at once with FAILED in $STATE_DIR/STATUS (a deterministic bug used
 # to be retried 20x, ~3 h); every step is exercised end to end before the long runs.
 # Training checkpoints go to $SHARED/cache/c2/ckpt (NFS) instead of /var/tmp, which does not

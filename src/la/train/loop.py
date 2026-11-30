@@ -1217,7 +1217,7 @@ def _with(cm: Any, fn: Any) -> Any:
 
 def estimate(cfg: TrainConfig, n_train: Optional[int] = None, s_per_sample: Optional[float] = None,
              s_per_gen: float = 15.0) -> dict:
-    """Rough wall time before launching (CLAUDE.md: announce jobs > 30 min).
+    """Rough wall time before launching (project rule: announce jobs > 30 min).
 
     Without a measured s/sample (from train/smoke.json) it uses training.md §7: 1.5-2.5 s.
     """

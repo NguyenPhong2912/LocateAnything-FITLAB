@@ -13,7 +13,7 @@ Steps (all logged to <run_dir>/smoke.json, rewritten after every step):
 Usage:
   python scripts/smoke_test.py --config configs/smoke.yaml [--images P[::task[::cat1,cat2]] ...]
                                [--skip-fp32] [--run-dir DIR] [--dry-run]
-Run it in tmux (CLAUDE.md: jobs > 10 min). --dry-run resolves images and prompts without
+Run it in tmux (jobs > 10 min). --dry-run resolves images and prompts without
 touching torch or the GPU.
 """
 from __future__ import annotations

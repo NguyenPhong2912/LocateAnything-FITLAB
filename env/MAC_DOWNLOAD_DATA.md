@@ -1,7 +1,7 @@
 # Eval and training data: download commands
 
-**Who runs these:** Phong. Claude does not run them, because most files are larger than
-~200 MB (CLAUDE.md). Phong may run them **directly on FITLAB** (preferred now: measured ~3-4 MB/s
+**Who runs these:** Phong, by hand, because most files are larger than
+~200 MB. Phong may run them **directly on FITLAB** (preferred now: measured ~3-4 MB/s
 to huggingface.co) or on the Mac (then iDragonCloud syncs to FITLAB). Either way, **extract
 on FITLAB**, never on the Mac: Dense200 has 6 non-ASCII file names that macOS/iCloud can
 Unicode-normalise or mangle (data.md §1.6).

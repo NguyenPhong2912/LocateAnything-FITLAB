@@ -61,7 +61,7 @@ def tolerance_k(w: int, h: int, tau: float, kmax: int) -> int:
     """Max k in [0, kmax] with w > 2k, h > 2k and (w-2k)(h-2k)/((w+2k)(h+2k)) >= tau.
 
     If every coordinate of a box is within k bins of the AR choice, the IoU between the two
-    boxes is at least that ratio (CLAUDE.md P3). Returns 0 when w <= 2 or h <= 2.
+    boxes is at least that ratio (P3 spec). Returns 0 when w <= 2 or h <= 2.
     """
     if w <= 2 or h <= 2:
         return 0

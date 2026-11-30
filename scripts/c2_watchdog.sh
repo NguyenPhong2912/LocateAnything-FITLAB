@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Watchdog for run_c2_chain.sh: every INTERVAL seconds (3600), relaunch the chain if it died without
-# FAILED/DONE in cache/c2/chain_state/STATUS. Runs detached (setsid), so it outlives the Claude
+# FAILED/DONE in cache/c2/chain_state/STATUS. Runs detached (setsid), so it outlives the login
 # session but not a container reset; restart it after a reset:
 #   setsid nohup bash scripts/c2_watchdog.sh > runs/$(hostname)/c2_watchdog.log 2>&1 < /dev/null &
 # A chain started from another container is invisible to pgrep, so the chain also counts as alive

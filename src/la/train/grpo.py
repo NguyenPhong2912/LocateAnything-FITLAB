@@ -536,7 +536,7 @@ def summarize_eval(metrics: dict) -> dict:
 
 def estimate(cfg: GrpoConfig, n_images: Optional[int] = None, s_rollout: Optional[float] = None,
              s_update: Optional[float] = None, s_per_gen: float = 15.0) -> dict:
-    """Wall time / VRAM before launching (CLAUDE.md: announce jobs > 30 min).
+    """Wall time / VRAM before launching (project rule: announce jobs > 30 min).
 
     Forward counts per image: G rollouts = G prefills + G * n_blocks incremental MTP
     forwards (no grad); update = G * ppo_epochs training forwards + backwards on

@@ -5,7 +5,7 @@ r"""C7 counterfactual collection (GPU). One JSON line per (sample, run) in <run_
     python scripts/c7_collect.py --config configs/c7_mini.yaml --estimate      # forward budget
     python scripts/c7_collect.py --config configs/c7_mini.yaml [--run-dir DIR] [--limit N]
 
-Long job: run it inside tmux (CLAUDE.md), e.g.
+Long job: run it inside tmux, e.g.
     tmux new -d -s la-c7_collect "source env/fitlab.env && python scripts/c7_collect.py \
         --config configs/c7_mini.yaml --run-dir RUN_DIR > RUN_DIR/log.txt 2>&1; echo \$? > RUN_DIR/exit_code"
 Resume = same command with the same --run-dir (finished (dataset, sample, seed, greedy) keys

@@ -62,7 +62,7 @@ def assert_no_forbidden_backends() -> None:
     for name in FORBIDDEN_BACKENDS:
         if importlib.util.find_spec(name) is not None:
             raise RuntimeError(f"{name} is installed; it must not be present on Turing "
-                               f"(CLAUDE.md, turing.md §1). Uninstall it from this env.")
+                               f"(turing.md §1). Uninstall it from this env.")
 
 
 def resolve_dtype(dtype: Any) -> "torch.dtype":
@@ -78,7 +78,7 @@ def resolve_dtype(dtype: Any) -> "torch.dtype":
         return table[dtype]
     if dtype not in (torch.float16, torch.float32):
         raise ValueError(f"dtype {dtype} not allowed on Turing; use float16 or float32 "
-                         f"(bfloat16 is never used, CLAUDE.md)")
+                         f"(bfloat16 is never used on Turing)")
     return dtype
 
 

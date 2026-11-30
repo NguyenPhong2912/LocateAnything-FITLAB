@@ -12,7 +12,7 @@
 #
 # 1. Refuses if another la-* tmux session still runs a GPU job (its run dir has no exit_code).
 # 2. Saves nvidia-smi, prints free memory, prints the estimate. Stops when the estimate is
-#    over 30 min and --yes was not given (CLAUDE.md: announce time and VRAM first).
+#    over 30 min and --yes was not given (project rule: announce time and VRAM first).
 # 3. Creates the run dir (or reuses RUN_DIR with --resume).
 # 4. Starts tmux session la-<job>; log -> RUN_DIR/log.txt, exit code -> RUN_DIR/exit_code.
 #    `tee -i` ignores SIGINT, so Ctrl-C in the pane reaches only the runner, which finishes

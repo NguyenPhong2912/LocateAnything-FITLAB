@@ -4,7 +4,7 @@
 The official train/heldout/test splits are resolved here on FITLAB (they need the full
 annotation files, ~1 GB), pickled with image paths rewritten relative to the pack, and only the
 images the run reads (train pool + held-out loss/gen subsets) are copied. On the VM,
-scripts/colab_shim.py makes la.data.splits.load_split read this pickle instead.
+scripts/colab/vm_train.py makes la.data.splits.load_split read this pickle instead.
 
   python scripts/colab_pack.py --config RUN_DIR/config.yaml --out /var/tmp/coder/c3b_pack
   -> OUT/splits.pkl, OUT/images/<dataset>/<file>, OUT/pseudo/<pseudo file + .done>, OUT/manifest.json

@@ -1,7 +1,7 @@
 # Commands to run on the Mac (large files; FITLAB network is too slow)
 
-> Superseded 2026-10-18: everything is now downloaded directly on FITLAB (CLAUDE.md,
-> `scripts/download_train_data.sh`). Kept for reference only.
+> Superseded 2026-10-18: everything is now downloaded directly on FITLAB
+> (`scripts/download_train_data.sh`). Kept for reference only.
 
 Set `ROOT` to this project folder inside iDragonCloud on the Mac:
 
@@ -107,7 +107,7 @@ hf download docling-project/DocLayNet-v1.1 --repo-type dataset \
 
 (Fallback if the HF repo is gone: the original 28 GiB zip,
 https://codait-cos-dax.s3.us.cloud-object-storage.appdomain.cloud/dax-doclaynet/1.0.0/DocLayNet_core.zip
-— needs a new loader, tell Claude.)
+— needs a new loader.)
 
 ### 4.4 COCO train2017 (118k images, ~18 GB)
 

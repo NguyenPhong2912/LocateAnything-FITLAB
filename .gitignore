@@ -14,14 +14,23 @@ refs/
 .venv312/
 cache/
 *.pdf
+# ...except the report, slides and chart PDFs in docs/
+!docs/**/*.pdf
 .ipynb_checkpoints/
 
 # local tools and NFS/editor leftovers
 tools/
 .fuse_hidden*
+.vscode/
+.idea/
+*.swp
 
-# macOS and LaTeX build leftovers
+# OS leftovers
 .DS_Store
+Thumbs.db
+desktop.ini
+
+# LaTeX build leftovers
 *.log
 *.aux
 *.out
@@ -29,3 +38,11 @@ tools/
 *.synctex.gz
 *.nav
 *.snm
+*.vrb
+*.fls
+*.fdb_latexmk
+*.bbl
+*.blg
+*.bcf
+*.run.xml
+*.xdv

@@ -19,7 +19,7 @@ import sys
 from pathlib import Path
 from typing import Any, Optional
 
-# Paper Table 12 (F1@mIoU, H100), from CLAUDE.md.
+# Paper Table 12 (F1@mIoU, H100), arXiv:2605.27365.
 PAPER_TABLE12: dict[str, dict[str, float]] = {
     "SROIE": {"fast": 38.8, "hybrid": 39.3, "slow": 64.4},
     "HierText": {"fast": 28.8, "hybrid": 29.1, "slow": 43.2},
